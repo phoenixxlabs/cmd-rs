@@ -355,8 +355,8 @@ mod tests {
     fn cycling() {
         let sh = Shell::new();
         let mut c = Completer::default();
-        // built-ins beginning with "se": set, setlocal (PATH programs may follow)
-        let first = c.complete(&sh, "se", false, false).unwrap();
+        // Use "set" because a local session.cmd takes priority over "se".
+        let first = c.complete(&sh, "set", false, false).unwrap();
         assert_eq!(first, "set");
         let second = c.complete(&sh, &first, false, false).unwrap();
         assert_eq!(second, "setlocal");
@@ -367,11 +367,11 @@ mod tests {
     #[test]
     fn slash_paths() {
         let sh = Shell::new();
-        let (start, found) = candidates(&sh, "cd /Win", false);
+        let (start, found) = candidates(&sh, "cd /c/Win", false);
         assert_eq!(start, 3);
-        assert!(found.iter().any(|f| f == "/Windows/"), "{found:?}");
-        let (_, found) = candidates(&sh, "cd \\Win", false);
-        assert!(found.iter().any(|f| f == "\\Windows"), "{found:?}");
+        assert!(found.iter().any(|f| f == "/c/Windows/"), "{found:?}");
+        let (_, found) = candidates(&sh, "cd C:\\Win", false);
+        assert!(found.iter().any(|f| f == "C:\\Windows"), "{found:?}");
         let (_, found) = candidates(&sh, "dir /mnt/c/Win", false);
         assert!(found.iter().any(|f| f == "/mnt/c/Windows/"), "{found:?}");
         let (_, found) = candidates(&sh, "echo %SystemR", false);
@@ -384,12 +384,12 @@ mod tests {
     fn names_with_spaces_are_quoted() {
         let sh = Shell::new();
         // as in cmd, a name with a space is completed from an opening quote
-        let (_, found) = candidates(&sh, "cd \"/Program F", false);
-        assert!(found.iter().any(|f| f == "\"/Program Files/\""), "{found:?}");
+        let (_, found) = candidates(&sh, "cd \"/c/Program F", false);
+        assert!(found.iter().any(|f| f == "\"/c/Program Files/\""), "{found:?}");
         // and the word can carry on after the closing quote
-        let (start, found) = candidates(&sh, "cd \"/Program Files/\"Common", false);
+        let (start, found) = candidates(&sh, "cd \"/c/Program Files/\"Common", false);
         assert_eq!(start, 3);
-        assert!(found.iter().any(|f| f == "\"/Program Files/Common Files/\""), "{found:?}");
+        assert!(found.iter().any(|f| f == "\"/c/Program Files/Common Files/\""), "{found:?}");
     }
 
     #[test]
