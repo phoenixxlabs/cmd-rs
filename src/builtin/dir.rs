@@ -463,9 +463,11 @@ fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String) {
         out.push_str(&format!("{base:<8} {ext:<3}{size} {}  {}\r\n", date_string(&t), time_hm(&t)));
         return;
     }
-    out.push_str(&date_string(&t));
+    let date = date_string(&t);
+    let time = time_hm(&t);
+    out.push_str(&date);
     out.push_str("  ");
-    out.push_str(&time_hm(&t));
+    out.push_str(&time);
     let path = format!("{dir}{}", e.name);
     let link = if e.attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 && !e.is_dots() { reparse_target(&path) } else { None };
     let tag = match (&link, e.is_dir()) {
@@ -492,8 +494,10 @@ fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String) {
     }
     out.push_str("\r\n");
     if o.streams && !e.is_dir() {
+        // Match the size column even when the local time includes AM or PM.
+        let width = date.encode_utf16().count() + 2 + time.encode_utf16().count() + 18;
         for (size, name) in streams(&path) {
-            out.push_str(&format!("{:>35} {}{}\r\n", number(size.max(0) as u64, o), shown(&e.name, o), name));
+            out.push_str(&format!("{:>width$} {}{}\r\n", number(size.max(0) as u64, o), shown(&e.name, o), name));
         }
     }
 }

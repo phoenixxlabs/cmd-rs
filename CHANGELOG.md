@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add a contributor guide, security policy, issue forms and release checks for both Windows architectures.
+- Align alternate stream sizes in `dir /r` with the local date and time format.
 
 ## 0.2.0
 
