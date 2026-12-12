@@ -194,7 +194,11 @@ impl<'a> LaunchAttributes<'a> {
     }
 
     pub fn ptr(&mut self) -> *mut c_void {
-        if self.storage.is_empty() { null_mut() } else { self.storage.as_mut_ptr().cast() }
+        if self.storage.is_empty() {
+            null_mut()
+        } else {
+            self.storage.as_mut_ptr().cast()
+        }
     }
 }
 
@@ -365,7 +369,15 @@ extern "system" {
     pub fn GetNumberOfConsoleInputEvents(h: HANDLE, n: *mut u32) -> BOOL;
     pub fn PeekConsoleInputW(h: HANDLE, rec: *mut INPUT_RECORD, n: u32, read: *mut u32) -> BOOL;
 
-    pub fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const SECURITY_ATTRIBUTES, disp: u32, flags: u32, template: HANDLE) -> HANDLE;
+    pub fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        sa: *const SECURITY_ATTRIBUTES,
+        disp: u32,
+        flags: u32,
+        template: HANDLE,
+    ) -> HANDLE;
     pub fn ReadFile(h: HANDLE, buf: *mut u8, n: u32, read: *mut u32, ov: *mut c_void) -> BOOL;
     pub fn WriteFile(h: HANDLE, buf: *const u8, n: u32, written: *mut u32, ov: *mut c_void) -> BOOL;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
@@ -386,19 +398,52 @@ extern "system" {
     pub fn DeleteFileW(name: *const u16) -> BOOL;
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL;
     pub fn CopyFileW(from: *const u16, to: *const u16, fail_if_exists: BOOL) -> BOOL;
-    pub fn CopyFileExW(from: *const u16, to: *const u16, progress: Option<unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, HANDLE, HANDLE, *const core::ffi::c_void) -> u32>, data: *const core::ffi::c_void, cancel: *mut BOOL, flags: u32) -> BOOL;
+    pub fn CopyFileExW(
+        from: *const u16,
+        to: *const u16,
+        progress: Option<unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, HANDLE, HANDLE, *const core::ffi::c_void) -> u32>,
+        data: *const core::ffi::c_void,
+        cancel: *mut BOOL,
+        flags: u32,
+    ) -> BOOL;
     pub fn GetFullPathNameW(name: *const u16, n: u32, buf: *mut u16, file_part: *mut *mut u16) -> u32;
     pub fn GetCurrentDirectoryW(n: u32, buf: *mut u16) -> u32;
     pub fn GetWindowsDirectoryW(buf: *mut u16, size: u32) -> u32;
     pub fn SetCurrentDirectoryW(name: *const u16) -> BOOL;
-    pub fn GetVolumeInformationW(root: *const u16, name: *mut u16, name_n: u32, serial: *mut u32, max_comp: *mut u32, flags: *mut u32, fs: *mut u16, fs_n: u32) -> BOOL;
+    pub fn GetVolumeInformationW(
+        root: *const u16,
+        name: *mut u16,
+        name_n: u32,
+        serial: *mut u32,
+        max_comp: *mut u32,
+        flags: *mut u32,
+        fs: *mut u16,
+        fs_n: u32,
+    ) -> BOOL;
     pub fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> BOOL;
     pub fn GetShortPathNameW(long: *const u16, short: *mut u16, n: u32) -> u32;
     pub fn GetDriveTypeW(root: *const u16) -> u32;
     pub fn CreateHardLinkW(new: *const u16, existing: *const u16, sa: *mut SECURITY_ATTRIBUTES) -> BOOL;
     pub fn CreateSymbolicLinkW(link: *const u16, target: *const u16, flags: u32) -> u8;
-    pub fn DeviceIoControl(h: HANDLE, code: u32, inbuf: *const c_void, in_n: u32, outbuf: *mut c_void, out_n: u32, ret: *mut u32, ov: *mut c_void) -> BOOL;
-    pub fn DuplicateHandle(src_proc: HANDLE, h: HANDLE, dst_proc: HANDLE, out: *mut HANDLE, access: u32, inherit: BOOL, options: u32) -> BOOL;
+    pub fn DeviceIoControl(
+        h: HANDLE,
+        code: u32,
+        inbuf: *const c_void,
+        in_n: u32,
+        outbuf: *mut c_void,
+        out_n: u32,
+        ret: *mut u32,
+        ov: *mut c_void,
+    ) -> BOOL;
+    pub fn DuplicateHandle(
+        src_proc: HANDLE,
+        h: HANDLE,
+        dst_proc: HANDLE,
+        out: *mut HANDLE,
+        access: u32,
+        inherit: BOOL,
+        options: u32,
+    ) -> BOOL;
     pub fn CreatePipe(read: *mut HANDLE, write: *mut HANDLE, sa: *const SECURITY_ATTRIBUTES, size: u32) -> BOOL;
     pub fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) -> BOOL;
     pub fn SetFileTime(h: HANDLE, c: *const FILETIME, a: *const FILETIME, w: *const FILETIME) -> BOOL;
@@ -411,7 +456,18 @@ extern "system" {
     pub fn GetLocaleInfoW(lcid: u32, lctype: u32, buf: *mut u16, n: i32) -> i32;
     pub fn GetTimeFormatW(lcid: u32, flags: u32, st: *const SYSTEMTIME, fmt: *const u16, buf: *mut u16, n: i32) -> i32;
 
-    pub fn CreateProcessW(app: *const u16, cmdline: *mut u16, pa: *const SECURITY_ATTRIBUTES, ta: *const SECURITY_ATTRIBUTES, inherit: BOOL, flags: u32, env: *const c_void, cwd: *const u16, si: *const STARTUPINFOW, pi: *mut PROCESS_INFORMATION) -> BOOL;
+    pub fn CreateProcessW(
+        app: *const u16,
+        cmdline: *mut u16,
+        pa: *const SECURITY_ATTRIBUTES,
+        ta: *const SECURITY_ATTRIBUTES,
+        inherit: BOOL,
+        flags: u32,
+        env: *const c_void,
+        cwd: *const u16,
+        si: *const STARTUPINFOW,
+        pi: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
     pub fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
     pub fn GetExitCodeProcess(h: HANDLE, code: *mut u32) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
@@ -421,7 +477,15 @@ extern "system" {
     pub fn ResumeThread(thread: HANDLE) -> u32;
     pub fn GetNumaNodeProcessorMaskEx(node: u16, mask: *mut GROUP_AFFINITY) -> BOOL;
     fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> BOOL;
-    fn UpdateProcThreadAttribute(list: *mut c_void, flags: u32, key: usize, value: *const c_void, size: usize, prev: *mut c_void, returned: *mut usize) -> BOOL;
+    fn UpdateProcThreadAttribute(
+        list: *mut c_void,
+        flags: u32,
+        key: usize,
+        value: *const c_void,
+        size: usize,
+        prev: *mut c_void,
+        returned: *mut usize,
+    ) -> BOOL;
     fn DeleteProcThreadAttributeList(list: *mut c_void);
     pub fn GetCurrentProcessId() -> u32;
     pub fn ExitProcess(code: u32) -> !;
@@ -438,7 +502,16 @@ extern "system" {
     pub fn SetLastError(code: u32);
     pub fn FormatMessageW(flags: u32, src: *const c_void, id: u32, lang: u32, buf: *mut u16, n: u32, args: *const c_void) -> u32;
     pub fn MultiByteToWideChar(cp: u32, flags: u32, src: *const u8, n: i32, dst: *mut u16, dst_n: i32) -> i32;
-    pub fn WideCharToMultiByte(cp: u32, flags: u32, src: *const u16, n: i32, dst: *mut u8, dst_n: i32, default: *const u8, used: *mut BOOL) -> i32;
+    pub fn WideCharToMultiByte(
+        cp: u32,
+        flags: u32,
+        src: *const u16,
+        n: i32,
+        dst: *mut u8,
+        dst_n: i32,
+        default: *const u8,
+        used: *mut BOOL,
+    ) -> i32;
     pub fn Sleep(ms: u32);
     pub fn GetTickCount64() -> u64;
     pub fn QueryPerformanceCounter(v: *mut i64) -> BOOL;
@@ -466,8 +539,27 @@ extern "system" {
     pub fn RegOpenKeyExW(key: isize, sub: *const u16, opt: u32, sam: u32, out: *mut isize) -> i32;
     pub fn RegQueryValueExW(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, cb: *mut u32) -> i32;
     pub fn RegCloseKey(key: isize) -> i32;
-    pub fn RegEnumKeyExW(key: isize, idx: u32, name: *mut u16, cch: *mut u32, reserved: *mut u32, class: *mut u16, cch_class: *mut u32, ft: *mut FILETIME) -> i32;
-    pub fn RegCreateKeyExW(key: isize, sub: *const u16, reserved: u32, class: *const u16, opt: u32, sam: u32, sa: *const c_void, out: *mut isize, disp: *mut u32) -> i32;
+    pub fn RegEnumKeyExW(
+        key: isize,
+        idx: u32,
+        name: *mut u16,
+        cch: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        cch_class: *mut u32,
+        ft: *mut FILETIME,
+    ) -> i32;
+    pub fn RegCreateKeyExW(
+        key: isize,
+        sub: *const u16,
+        reserved: u32,
+        class: *const u16,
+        opt: u32,
+        sam: u32,
+        sa: *const c_void,
+        out: *mut isize,
+        disp: *mut u32,
+    ) -> i32;
     pub fn RegSetValueExW(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, cb: u32) -> i32;
     pub fn RegDeleteValueW(key: isize, name: *const u16) -> i32;
     pub fn RegDeleteTreeW(key: isize, sub: *const u16) -> i32;
@@ -767,7 +859,8 @@ pub fn reg_dword(root: isize, key: &str, value: &str) -> Option<u32> {
         let mut kind = 0u32;
         let mut data = 0u32;
         let mut cb = 4u32;
-        let ok = RegQueryValueExW(h, w(value).as_ptr(), null_mut(), &mut kind, &mut data as *mut u32 as *mut u8, &mut cb) == 0 && kind == REG_DWORD;
+        let ok = RegQueryValueExW(h, w(value).as_ptr(), null_mut(), &mut kind, &mut data as *mut u32 as *mut u8, &mut cb) == 0
+            && kind == REG_DWORD;
         RegCloseKey(h);
         ok.then_some(data)
     }
@@ -845,11 +938,37 @@ extern "system" {
     pub fn GetActiveProcessorCount(group: u16) -> u32;
     pub fn GetProcessTimes(h: HANDLE, created: *mut FILETIME, exited: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
     pub fn GetCompressedFileSizeW(name: *const u16, high: *mut u32) -> u32;
-    pub fn GetDiskFreeSpaceW(root: *const u16, sectors_per_cluster: *mut u32, bytes_per_sector: *mut u32, free_clusters: *mut u32, clusters: *mut u32) -> BOOL;
+    pub fn GetDiskFreeSpaceW(
+        root: *const u16,
+        sectors_per_cluster: *mut u32,
+        bytes_per_sector: *mut u32,
+        free_clusters: *mut u32,
+        clusters: *mut u32,
+    ) -> BOOL;
     #[cfg(not(target_vendor = "win7"))]
     pub fn GetSystemTimePreciseAsFileTime(ft: *mut FILETIME);
-    pub fn LCMapStringEx(locale: *const u16, flags: u32, src: *const u16, n: i32, dest: *mut u8, size: i32, version: *mut c_void, reserved: *mut c_void, handle: isize) -> i32;
-    pub fn CompareStringEx(locale: *const u16, flags: u32, a: *const u16, na: i32, b: *const u16, nb: i32, version: *mut c_void, reserved: *mut c_void, param: isize) -> i32;
+    pub fn LCMapStringEx(
+        locale: *const u16,
+        flags: u32,
+        src: *const u16,
+        n: i32,
+        dest: *mut u8,
+        size: i32,
+        version: *mut c_void,
+        reserved: *mut c_void,
+        handle: isize,
+    ) -> i32;
+    pub fn CompareStringEx(
+        locale: *const u16,
+        flags: u32,
+        a: *const u16,
+        na: i32,
+        b: *const u16,
+        nb: i32,
+        version: *mut c_void,
+        reserved: *mut c_void,
+        param: isize,
+    ) -> i32;
 }
 
 #[link(name = "ntdll", kind = "raw-dylib")]

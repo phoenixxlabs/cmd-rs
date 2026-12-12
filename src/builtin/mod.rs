@@ -3,8 +3,8 @@
 pub mod dir;
 pub mod files;
 mod help;
-pub(crate) mod question;
 pub(crate) mod network;
+pub(crate) mod question;
 pub mod set;
 pub mod start;
 
@@ -379,7 +379,8 @@ pub fn change_drive(sh: &mut Shell, letter: char) -> i32 {
     let cur = cwd();
     let remembered = get_env(&format!("={up}:"));
     let root = format!("{up}:\\");
-    let ok = remembered.as_deref().is_some_and(|d| unsafe { SetCurrentDirectoryW(w(d).as_ptr()) } != 0) || unsafe { SetCurrentDirectoryW(w(&root).as_ptr()) } != 0;
+    let ok = remembered.as_deref().is_some_and(|d| unsafe { SetCurrentDirectoryW(w(d).as_ptr()) } != 0)
+        || unsafe { SetCurrentDirectoryW(w(&root).as_ptr()) } != 0;
     if !ok {
         let code = last_error();
         errln(&error_text(if code == ERROR_NOT_READY { code } else { ERROR_INVALID_DRIVE }));
@@ -517,13 +518,25 @@ fn ver(sh: &mut Shell, _: &str) -> i32 {
 pub fn volume_lines(root: &str) -> Option<String> {
     let mut name = [0u16; 261];
     let mut serial = 0u32;
-    let ok = unsafe { GetVolumeInformationW(w(root).as_ptr(), name.as_mut_ptr(), name.len() as u32, &mut serial, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    let ok = unsafe {
+        GetVolumeInformationW(
+            w(root).as_ptr(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if ok == 0 {
         return None;
     }
     let letter = root.chars().next().unwrap_or('C').to_ascii_uppercase();
     let label = from_w(&name);
-    let first = if label.is_empty() { format!(" Volume in drive {letter} has no label.") } else { format!(" Volume in drive {letter} is {label}") };
+    let first =
+        if label.is_empty() { format!(" Volume in drive {letter} has no label.") } else { format!(" Volume in drive {letter} is {label}") };
     Some(format!("{first}\r\n Volume Serial Number is {:04X}-{:04X}\r\n", serial >> 16, serial & 0xFFFF))
 }
 
@@ -539,7 +552,11 @@ fn vol(_: &mut Shell, args: &str) -> i32 {
     for d in &drives {
         // only `X:` names a drive; anything longer is refused before the disk is asked
         let b = d.as_bytes();
-        let lines = if b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic() { volume_lines(&format!("{d}\\")).ok_or_else(last_error) } else { Err(ERROR_INVALID_DRIVE) };
+        let lines = if b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            volume_lines(&format!("{d}\\")).ok_or_else(last_error)
+        } else {
+            Err(ERROR_INVALID_DRIVE)
+        };
         match lines {
             Ok(s) => out(&s),
             Err(code) => {
@@ -722,11 +739,7 @@ fn call(sh: &mut Shell, args: &str) -> i32 {
         return 0;
     }
     // A label keeps its spelling; what follows it is read like the arguments of any command.
-    let label = if sh.ext && t.starts_with(':') {
-        Some(&t[..t.find(|c| is_delim(c) || c == '(').unwrap_or(t.len())])
-    } else {
-        None
-    };
+    let label = if sh.ext && t.starts_with(':') { Some(&t[..t.find(|c| is_delim(c) || c == '(').unwrap_or(t.len())]) } else { None };
     let line;
     let to_parse = match label {
         Some(l) => {

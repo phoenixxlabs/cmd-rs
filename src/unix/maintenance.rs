@@ -79,10 +79,7 @@ fn check(mut command: Command, seconds: u64) -> Result<(), String> {
     };
     let mut printed = false;
     for (stream, error) in [(stdout, false), (stderr, true)] {
-        let text = stream
-            .join()
-            .map_err(|_| "Output reader stopped")?
-            .map_err(|e| e.to_string())?;
+        let text = stream.join().map_err(|_| "Output reader stopped")?.map_err(|e| e.to_string())?;
         for line in text.lines() {
             let line = line.rsplit('\r').next().unwrap_or("").trim_end();
             if matches!(line.trim(), "" | "-" | "\\" | "|" | "/") {
@@ -97,10 +94,7 @@ fn check(mut command: Command, seconds: u64) -> Result<(), String> {
         }
     }
     if !status.success() {
-        return Err(format!(
-            "Provider exited with 0x{:08X}.",
-            status.code().unwrap_or(-1) as u32
-        ));
+        return Err(format!("Provider exited with 0x{:08X}.", status.code().unwrap_or(-1) as u32));
     }
     if !printed {
         return Err("Provider returned no report.".into());
@@ -110,8 +104,7 @@ fn check(mut command: Command, seconds: u64) -> Result<(), String> {
 
 fn powershell(script: &str, timeout: u64) -> Result<(), String> {
     let root = get_env("SystemRoot").ok_or("Missing SystemRoot")?;
-    let mut cmd =
-        Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    let mut cmd = Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     cmd.args(["-NoLogo","-NoProfile","-NonInteractive","-Command"])
         .arg(format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try {{\n{script}\n}} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"));
     check(cmd, timeout)
@@ -120,16 +113,8 @@ fn powershell(script: &str, timeout: u64) -> Result<(), String> {
 fn winget(source: &str) -> Result<(), String> {
     let local = get_env("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?;
     let mut cmd = Command::new(Path::new(&local).join(r"Microsoft\WindowsApps\winget.exe"));
-    cmd.args([
-        "list",
-        "--upgrade-available",
-        "--include-pinned",
-        "--source",
-        source,
-        "--disable-interactivity",
-    ]);
-    check(cmd, 90)
-        .map_err(|e| format!("{e} Check App Installer and the {source} source in WinGet."))
+    cmd.args(["list", "--upgrade-available", "--include-pinned", "--source", source, "--disable-interactivity"]);
+    check(cmd, 90).map_err(|e| format!("{e} Check App Installer and the {source} source in WinGet."))
 }
 
 // Read only simple quoted pairs from Steam's local KeyValues files.
@@ -139,8 +124,7 @@ fn pair(line: &str) -> Option<(&str, &str)> {
     Some((key, tail.trim().strip_prefix('"')?.strip_suffix('"')?))
 }
 fn libraries(root: &Path, text: &str) -> Vec<PathBuf> {
-    let normalize =
-        |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', r"\")).join("steamapps");
+    let normalize = |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', r"\")).join("steamapps");
     let mut paths = vec![normalize(root)];
     for (key, value) in text.lines().filter_map(pair) {
         if key != "path" && key.parse::<u32>().is_err() {
@@ -151,22 +135,14 @@ fn libraries(root: &Path, text: &str) -> Vec<PathBuf> {
             continue;
         }
         let dir = normalize(&path);
-        if !paths.iter().any(|p| {
-            p.to_string_lossy()
-                .eq_ignore_ascii_case(&dir.to_string_lossy())
-        }) {
+        if !paths.iter().any(|p| p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy())) {
             paths.push(dir);
         }
     }
     paths
 }
 fn steam_state(text: &str) -> Option<(&str, bool)> {
-    let field = |key: &str| {
-        text.lines()
-            .filter_map(pair)
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v)
-    };
+    let field = |key: &str| text.lines().filter_map(pair).find(|(k, _)| *k == key).map(|(_, v)| v);
     let flags = field("StateFlags")?.parse::<u32>().ok()?;
     Some((field("name")?, flags & 2 != 0))
 }
@@ -174,26 +150,19 @@ fn steam_state(text: &str) -> Option<(&str, bool)> {
 fn games() -> Result<(), String> {
     io::outln("Steam uses local update flags only. Refresh Downloads in Steam for live status.");
     io::outln("Manual checks: Xbox / Microsoft Store Library, Epic, EA, GOG, Ubisoft, Battle.net and other launchers.");
-    let Some(root) =
-        reg_string(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").or_else(|| {
-            reg_string(
-                HKEY_LOCAL_MACHINE,
-                r"SOFTWARE\WOW6432Node\Valve\Steam",
-                "InstallPath",
-            )
-        })
+    let Some(root) = reg_string(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")
+        .or_else(|| reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"))
     else {
         io::outln("No local Steam installation detected. No game versions verified.");
         return Ok(());
     };
     let root = PathBuf::from(root);
     let mut missed = 0;
-    let index =
-        std::fs::read_to_string(root.join(r"steamapps\libraryfolders.vdf")).unwrap_or_else(|e| {
-            io::errln(&format!("Steam library index unavailable: {e}"));
-            missed += 1;
-            String::new()
-        });
+    let index = std::fs::read_to_string(root.join(r"steamapps\libraryfolders.vdf")).unwrap_or_else(|e| {
+        io::errln(&format!("Steam library index unavailable: {e}"));
+        missed += 1;
+        String::new()
+    });
     let dirs = libraries(&root, &index);
     let (mut scanned, mut flagged) = (0, 0);
     for dir in &dirs {
@@ -231,9 +200,7 @@ fn games() -> Result<(), String> {
             }
         }
     }
-    io::outln(&format!(
-        "Steam: {flagged} flagged for update in {scanned} readable manifests ({} libraries listed).", dirs.len()
-    ));
+    io::outln(&format!("Steam: {flagged} flagged for update in {scanned} readable manifests ({} libraries listed).", dirs.len()));
     if missed > 0 {
         Err(format!("{missed} unreadable Steam entries or libraries."))
     } else {
@@ -243,15 +210,9 @@ fn games() -> Result<(), String> {
 
 const SOURCES: [(&str, &str); 4] = [
     ("apps", "Applications | WinGet community catalog"),
-    (
-        "store",
-        "Microsoft Store | WinGet matches only, check Store Library for other packages",
-    ),
+    ("store", "Microsoft Store | WinGet matches only, check Store Library for other packages"),
     ("games", "Games | local Steam libraries"),
-    (
-        "windows",
-        "Windows Update | visible software and drivers, allow up to two minutes",
-    ),
+    ("windows", "Windows Update | visible software and drivers, allow up to two minutes"),
 ];
 
 fn selection(tail: &str) -> Option<String> {
@@ -266,9 +227,7 @@ fn selection(tail: &str) -> Option<String> {
 
 pub(crate) fn update_self(check_only: bool) -> i32 {
     let result = (|| -> Result<(), String> {
-        let exe = std::env::current_exe()
-            .and_then(std::fs::canonicalize)
-            .map_err(|e| e.to_string())?;
+        let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
         let root = get_env("SystemRoot").ok_or("Missing SystemRoot")?;
         let mut ps = Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
         ps.current_dir(&root)
@@ -315,9 +274,7 @@ pub fn run(_: &mut Shell, cmd: &str, tail: &str) -> i32 {
         io::errln("Usage: update [all|windows|apps|store|games] | update self [--check]");
         return 2;
     };
-    io::outln(
-        "Checking only. Nothing will be installed. Unlisted software may need its own updater.",
-    );
+    io::outln("Checking only. Nothing will be installed. Unlisted software may need its own updater.");
     let mut failed = Vec::new();
     for (source, title) in SOURCES {
         if wanted != "all" && wanted != source {
@@ -357,14 +314,7 @@ mod tests {
     fn accepts_only_check_targets() {
         assert_eq!(selection("").as_deref(), Some("all"));
         assert_eq!(selection(" WINDOWS").as_deref(), Some("windows"));
-        for bad in [
-            "--install",
-            "apps --all",
-            "games windows",
-            "unknown",
-            "-y",
-            "\"\"",
-        ] {
+        for bad in ["--install", "apps --all", "games windows", "unknown", "-y", "\"\""] {
             assert!(selection(bad).is_none());
         }
     }
@@ -379,22 +329,13 @@ mod tests {
         "1" "42"
         "#,
         );
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(r"C:\Steam\steamapps"),
-                PathBuf::from(r"A:\My Games\steamapps")
-            ]
-        );
+        assert_eq!(paths, vec![PathBuf::from(r"C:\Steam\steamapps"), PathBuf::from(r"A:\My Games\steamapps")]);
     }
     #[test]
     fn steam_flag_not_download_size() {
         let manifest = "\"name\" \"Test Game\"\n\"StateFlags\" \"4\"\n\"BytesToDownload\" \"100\"";
         assert_eq!(steam_state(manifest), Some(("Test Game", false)));
-        assert_eq!(
-            steam_state(&manifest.replace("\"4\"", "\"6\"")),
-            Some(("Test Game", true))
-        );
+        assert_eq!(steam_state(&manifest.replace("\"4\"", "\"6\"")), Some(("Test Game", true)));
         assert_eq!(steam_state("\"name\" \"missing\""), None);
     }
 }

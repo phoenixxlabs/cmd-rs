@@ -149,7 +149,12 @@ impl Opts {
     }
     /// Digits given as options of their own: `grep -3`.
     pub fn digits(&self) -> Option<usize> {
-        let d: String = self.flags.iter().filter(|(n, v)| v.is_none() && n.len() == 1 && n.as_bytes()[0].is_ascii_digit()).map(|(n, _)| n.as_str()).collect();
+        let d: String = self
+            .flags
+            .iter()
+            .filter(|(n, v)| v.is_none() && n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+            .map(|(n, _)| n.as_str())
+            .collect();
         d.parse().ok()
     }
     pub fn texts(&self) -> Vec<String> {
@@ -332,7 +337,8 @@ pub fn wild(p: &[char], s: &[char], icase: bool) -> bool {
                             break;
                         }
                         if k + 2 < p.len() && p[k + 1] == '-' && p[k + 2] != ']' {
-                            hit |= (p[k]..=p[k + 2]).contains(&s[si]) || (icase && s[si].to_lowercase().any(|l| (p[k]..=p[k + 2]).contains(&l)));
+                            hit |= (p[k]..=p[k + 2]).contains(&s[si])
+                                || (icase && s[si].to_lowercase().any(|l| (p[k]..=p[k + 2]).contains(&l)));
                             k += 3;
                         } else {
                             hit |= same(p[k], s[si]);
@@ -590,7 +596,17 @@ impl Source {
             if is_dir(name) {
                 return Err(format!("{name}: Is a directory"));
             }
-            let h = unsafe { CreateFileW(w(name).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, 0) };
+            let h = unsafe {
+                CreateFileW(
+                    w(name).as_ptr(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    null(),
+                    OPEN_EXISTING,
+                    0,
+                    0,
+                )
+            };
             if h == INVALID_HANDLE_VALUE {
                 return Err(format!("{name}: {}", os_error(last_error())));
             }
@@ -710,7 +726,17 @@ pub fn text_of(name: &str) -> Result<Vec<u8>, String> {
 
 /// A file opened for writing: a new one, or the end of an old one.
 pub fn create(name: &str, append: bool) -> Result<HANDLE, String> {
-    let h = unsafe { CreateFileW(w(name).as_ptr(), if append { FILE_APPEND_DATA } else { GENERIC_WRITE }, FILE_SHARE_READ, null(), if append { OPEN_ALWAYS } else { CREATE_ALWAYS }, FILE_ATTRIBUTE_NORMAL, 0) };
+    let h = unsafe {
+        CreateFileW(
+            w(name).as_ptr(),
+            if append { FILE_APPEND_DATA } else { GENERIC_WRITE },
+            FILE_SHARE_READ,
+            null(),
+            if append { OPEN_ALWAYS } else { CREATE_ALWAYS },
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+        )
+    };
     if h == INVALID_HANDLE_VALUE {
         return Err(format!("{name}: {}", os_error(last_error())));
     }
@@ -812,7 +838,11 @@ impl Out {
             return false;
         }
         let mut mode = 0u32;
-        unsafe { GetConsoleMode(self.h, &mut mode) != 0 && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 || SetConsoleMode(self.h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) }
+        unsafe {
+            GetConsoleMode(self.h, &mut mode) != 0
+                && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+                    || SetConsoleMode(self.h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+        }
     }
 }
 
@@ -894,7 +924,10 @@ pub fn unix_secs(ft: u64) -> i64 {
 /// A file time as local wall-clock time, and how far that is from UTC in seconds.
 pub fn local(ft: u64) -> (SYSTEMTIME, i64) {
     let st = local_time(ft);
-    let secs = days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64) * 86400 + st.wHour as i64 * 3600 + st.wMinute as i64 * 60 + st.wSecond as i64;
+    let secs = days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64) * 86400
+        + st.wHour as i64 * 3600
+        + st.wMinute as i64 * 60
+        + st.wSecond as i64;
     (st, secs - unix_secs(ft))
 }
 
@@ -906,7 +939,17 @@ pub fn zone(offset: i64) -> String {
 /// 2026-12-10 12:34:56.123456700 +0000
 pub fn full_stamp(ft: u64) -> String {
     let (st, off) = local(ft);
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:07}00 {}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, ft % 10_000_000, zone(off))
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:07}00 {}",
+        st.wYear,
+        st.wMonth,
+        st.wDay,
+        st.wHour,
+        st.wMinute,
+        st.wSecond,
+        ft % 10_000_000,
+        zone(off)
+    )
 }
 
 pub type Run = fn(&mut Shell, &str, &str) -> i32;
@@ -1075,10 +1118,13 @@ pub fn wanted(name: &str, tail: &str) -> Option<&'static Cmd> {
     let cmd = OVERRIDES.iter().find(|c| c.name == lower)?;
     let args = split(tail);
     let first = args.first();
-    let dashed = |a: &Arg| !a.quoted && a.text.len() > 1 && a.text.starts_with('-') && !a.text[1..].starts_with(|c: char| c.is_ascii_digit());
+    let dashed =
+        |a: &Arg| !a.quoted && a.text.len() > 1 && a.text.starts_with('-') && !a.text[1..].starts_with(|c: char| c.is_ascii_digit());
     let wanted = match cmd.name {
         // Windows FIND wants a quoted string, after its switches; a path or an option first is the Unix one
-        "find" => first.is_none_or(|a| !a.quoted && !["/v", "/c", "/n", "/i", "/off", "/offline", "/?"].contains(&a.text.to_ascii_lowercase().as_str())),
+        "find" => first.is_none_or(|a| {
+            !a.quoted && !["/v", "/c", "/n", "/i", "/off", "/offline", "/?"].contains(&a.text.to_ascii_lowercase().as_str())
+        }),
         // SORT's own switches are /R, /+3, /O file: without one of those the two commands ask for the same
         // thing, and this one copes with Unix line endings (SORT.EXE can take short ones for UTF-16)
         "sort" => !args.iter().any(|a| !a.quoted && a.text.starts_with('/') && !a.text[1..].contains('/')),

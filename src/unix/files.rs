@@ -15,7 +15,11 @@ pub struct Accounts {
 
 impl Accounts {
     pub fn new() -> Accounts {
-        Accounts { known: Vec::new(), lookup: lazy_fn("advapi32.dll", b"LookupAccountSidW\0"), security: lazy_fn("advapi32.dll", b"GetSecurityInfo\0") }
+        Accounts {
+            known: Vec::new(),
+            lookup: lazy_fn("advapi32.dll", b"LookupAccountSidW\0"),
+            security: lazy_fn("advapi32.dll", b"GetSecurityInfo\0"),
+        }
     }
 
     /// The name for a SID, with blanks as underscores so that columns stay columns; its last number
@@ -61,7 +65,16 @@ pub struct Info {
 }
 
 pub fn info(path: &str, accounts: &mut Accounts) -> Info {
-    type GetSecurityInfo = unsafe extern "system" fn(HANDLE, u32, u32, *mut *mut c_void, *mut *mut c_void, *mut *mut c_void, *mut *mut c_void, *mut isize) -> u32;
+    type GetSecurityInfo = unsafe extern "system" fn(
+        HANDLE,
+        u32,
+        u32,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut isize,
+    ) -> u32;
     let mut i = Info { links: 1, index: 0, owner: "?".to_string(), group: "?".to_string(), change: 0 };
     unsafe {
         let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
@@ -192,7 +205,12 @@ impl Ls {
         let ends = |list: &[&str]| list.iter().any(|e| lower.ends_with(e));
         // LS_COLORS, as on Linux: *.ext for a kind of file, di ln ex for folders, links and programs
         let mine = |key: &str| self.palette.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        let by_name = self.palette.iter().filter(|(k, _)| k.starts_with('*') && lower.ends_with(&k[1..])).max_by_key(|(k, _)| k.len()).map(|(_, v)| v.as_str());
+        let by_name = self
+            .palette
+            .iter()
+            .filter(|(k, _)| k.starts_with('*') && lower.ends_with(&k[1..]))
+            .max_by_key(|(k, _)| k.len())
+            .map(|(_, v)| v.as_str());
         let chosen = if it.link.is_some() {
             mine("ln")
         } else if dir {
@@ -210,7 +228,9 @@ impl Ls {
             "01;32"
         } else if ends(&[".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".cab", ".jar", ".deb", ".rpm"]) {
             "01;31"
-        } else if ends(&[".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico", ".tif", ".tiff", ".mp4", ".mkv", ".mov", ".avi", ".webm"]) {
+        } else if ends(&[
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico", ".tif", ".tiff", ".mp4", ".mkv", ".mov", ".avi", ".webm",
+        ]) {
             "01;35"
         } else if ends(&[".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus"]) {
             "00;36"
@@ -277,7 +297,14 @@ impl Ls {
                     let (kind, bits) = mode(it.e.attr, &it.name, it.link.is_some());
                     let size = if self.human { human(it.e.size) } else { it.e.size.to_string() };
                     let i = it.info.as_ref();
-                    [mode_text(kind, bits), i.map_or(1, |i| i.links).to_string(), i.map_or("?", |i| &i.owner).to_string(), i.map_or("?", |i| &i.group).to_string(), size, self.date(it.e.mtime)]
+                    [
+                        mode_text(kind, bits),
+                        i.map_or(1, |i| i.links).to_string(),
+                        i.map_or("?", |i| &i.owner).to_string(),
+                        i.map_or("?", |i| &i.group).to_string(),
+                        size,
+                        self.date(it.e.mtime),
+                    ]
                 })
                 .collect();
             let wide = |k: usize| rows.iter().map(|r| r[k].chars().count()).max().unwrap_or(0);
@@ -352,7 +379,8 @@ fn columns(cells: &[(String, usize)], width: usize) -> Vec<String> {
     loop {
         let rows = n.div_ceil(cols);
         let used = n.div_ceil(rows);
-        let widths: Vec<usize> = (0..used).map(|c| cells[c * rows..((c + 1) * rows).min(n)].iter().map(|x| x.1).max().unwrap_or(0) + 2).collect();
+        let widths: Vec<usize> =
+            (0..used).map(|c| cells[c * rows..((c + 1) * rows).min(n)].iter().map(|x| x.1).max().unwrap_or(0) + 2).collect();
         if cols == 1 || widths.iter().sum::<usize>() - 2 < width {
             return (0..rows)
                 .map(|r| {
@@ -540,7 +568,8 @@ impl Copy<'_> {
         } else if !self.recursive {
             self.r = self.out.fail(self.cmd, &format!("-r not specified; omitting directory '{from}'"));
         } else {
-            let (inner, outer) = (format!("{}\\", full_path(&to).to_lowercase()), format!("{}\\", full_path(from).to_lowercase().trim_end_matches('\\')));
+            let (inner, outer) =
+                (format!("{}\\", full_path(&to).to_lowercase()), format!("{}\\", full_path(from).to_lowercase().trim_end_matches('\\')));
             if inner.starts_with(&outer) {
                 self.r = self.out.fail(self.cmd, &format!("cannot copy a directory, '{from}', into itself, '{to}'"));
             } else {
@@ -557,10 +586,13 @@ fn sources_and_target(cmd: &str, o: &Opts) -> Result<(Vec<String>, String, bool)
         Some(t) => to_windows(t),
         None if paths.len() >= 2 => paths.pop().unwrap_or_default(),
         None => {
-            return Err(fail(cmd, &match paths.first() {
-                Some(p) => format!("missing destination file operand after '{p}'"),
-                None => "missing file operand".to_string(),
-            }));
+            return Err(fail(
+                cmd,
+                &match paths.first() {
+                    Some(p) => format!("missing destination file operand after '{p}'"),
+                    None => "missing file operand".to_string(),
+                },
+            ));
         }
     };
     let into = is_dir(&dest);
@@ -778,7 +810,11 @@ pub fn mv(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         if no_clobber && exists(&to) && !same_file(from, &to) {
             continue;
         }
-        if e.is_dir() && format!("{}\\", full_path(&to).to_lowercase()).starts_with(&format!("{}\\", full_path(from).to_lowercase().trim_end_matches('\\'))) && !same_file(from, &to) {
+        if e.is_dir()
+            && format!("{}\\", full_path(&to).to_lowercase())
+                .starts_with(&format!("{}\\", full_path(from).to_lowercase().trim_end_matches('\\')))
+            && !same_file(from, &to)
+        {
             r = out.fail(cmd, &format!("cannot move '{from}' to a subdirectory of itself, '{to}'"));
             continue;
         }
@@ -894,7 +930,15 @@ pub fn touch(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     for p in operands(&o.args) {
         unsafe {
             // FILE_WRITE_ATTRIBUTES; backup semantics so that folders work too
-            let h = CreateFileW(w(&p).as_ptr(), 0x100, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), if no_create { OPEN_EXISTING } else { OPEN_ALWAYS }, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, 0);
+            let h = CreateFileW(
+                w(&p).as_ptr(),
+                0x100,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                if no_create { OPEN_EXISTING } else { OPEN_ALWAYS },
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+                0,
+            );
             if h == INVALID_HANDLE_VALUE {
                 let code = last_error();
                 if !(no_create && matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) {
@@ -932,7 +976,11 @@ pub fn ln(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let symbolic = o.any(&["s", "symbolic"]);
     let ok = if symbolic {
         // a relative target is relative to where the link is, as on Unix
-        let from_link = if target.contains(':') || target.starts_with('\\') { target.clone() } else { join(link.rsplit_once('\\').map_or("", |x| x.0), target) };
+        let from_link = if target.contains(':') || target.starts_with('\\') {
+            target.clone()
+        } else {
+            join(link.rsplit_once('\\').map_or("", |x| x.0), target)
+        };
         let dir = u32::from(is_dir(&from_link));
         let make = |flags: u32| unsafe { CreateSymbolicLinkW(w(&link).as_ptr(), w(target).as_ptr(), flags) } != 0;
         // 2: without being administrator, where Developer Mode allows it
@@ -942,7 +990,11 @@ pub fn ln(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     };
     if !ok {
         let code = last_error();
-        let why = if code == ERROR_PRIVILEGE_NOT_HELD { "Operation not permitted (symbolic links need Developer Mode or an administrator)".to_string() } else { os_error(code) };
+        let why = if code == ERROR_PRIVILEGE_NOT_HELD {
+            "Operation not permitted (symbolic links need Developer Mode or an administrator)".to_string()
+        } else {
+            os_error(code)
+        };
         return fail(cmd, &format!("failed to create {} link '{link}' -> '{target}': {why}", if symbolic { "symbolic" } else { "hard" }));
     }
     if o.any(&["v", "verbose"]) {
@@ -1125,7 +1177,11 @@ impl Du<'_> {
 
 /// LS_COLORS taken apart: `di=01;34:*.rs=33` and so on. Only codes made of digits and `;` are kept.
 fn ls_colors(text: &str) -> Vec<(String, String)> {
-    text.split(':').filter_map(|part| part.split_once('=')).filter(|(k, v)| !k.is_empty() && !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == ';')).map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect()
+    text.split(':')
+        .filter_map(|part| part.split_once('='))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == ';'))
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
+        .collect()
 }
 
 pub fn du(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
@@ -1142,7 +1198,17 @@ pub fn du(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     } else {
         o.val(&["B", "block-size"]).and_then(size).unwrap_or(1024).max(1)
     };
-    let mut d = Du { cmd, all: o.any(&["a", "all"]), max_depth: if o.any(&["s", "summarize"]) { 0 } else { depth.unwrap_or(usize::MAX) }, unit, human: o.any(&["h", "human-readable"]), apparent, cluster: 4096, out: Out::new(), r: 0 };
+    let mut d = Du {
+        cmd,
+        all: o.any(&["a", "all"]),
+        max_depth: if o.any(&["s", "summarize"]) { 0 } else { depth.unwrap_or(usize::MAX) },
+        unit,
+        human: o.any(&["h", "human-readable"]),
+        apparent,
+        cluster: 4096,
+        out: Out::new(),
+        r: 0,
+    };
     let mut paths = operands(&o.args);
     if paths.is_empty() {
         paths.push(".".to_string());
@@ -1175,7 +1241,14 @@ pub fn df(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     if kinds {
         head.push("Type".to_string());
     }
-    head.extend(if human_sizes { ["Size", "Used", "Avail", "Use%", "Mounted on"] } else { ["1K-blocks", "Used", "Available", "Use%", "Mounted on"] }.map(str::to_string));
+    head.extend(
+        if human_sizes {
+            ["Size", "Used", "Avail", "Use%", "Mounted on"]
+        } else {
+            ["1K-blocks", "Used", "Available", "Use%", "Mounted on"]
+        }
+        .map(str::to_string),
+    );
     rows.push(head);
     let drives = unsafe { GetLogicalDrives() };
     for k in 0..26u8 {
@@ -1186,7 +1259,9 @@ pub fn df(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         let root = w(&format!("{letter}:\\"));
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
         // a drive with nothing in it (an empty card reader) has no size to show
-        if unsafe { GetDriveTypeW(root.as_ptr()) } <= 1 || unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
+        if unsafe { GetDriveTypeW(root.as_ptr()) } <= 1
+            || unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } == 0
+        {
             continue;
         }
         let (mut label, mut fs) = ([0u16; 64], [0u16; 32]);
@@ -1208,7 +1283,11 @@ pub fn df(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         let mut line = String::new();
         for (c, cell) in row.iter().enumerate() {
             // names to the left, numbers to the right
-            let text = if c == 0 || c + 1 == columns || (kinds && c == 1) { format!("{cell:<w$}", w = widths[c]) } else { format!("{cell:>w$}", w = widths[c]) };
+            let text = if c == 0 || c + 1 == columns || (kinds && c == 1) {
+                format!("{cell:<w$}", w = widths[c])
+            } else {
+                format!("{cell:>w$}", w = widths[c])
+            };
             line.push_str(&text);
             line.push(' ');
         }
@@ -1532,12 +1611,16 @@ fn visit(expr: &Test, f: &mut Finder, path: &str, e: &Entry, depth: usize) {
 pub fn find(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let args = split(tail);
     // the paths come first; the expression starts at the first word that looks like one
-    let starts = args.iter().position(|a| (a.text.starts_with('-') && a.text.len() > 1) || matches!(a.text.as_str(), "!" | "(" | "\\(")).unwrap_or(args.len());
+    let starts = args
+        .iter()
+        .position(|a| (a.text.starts_with('-') && a.text.len() > 1) || matches!(a.text.as_str(), "!" | "(" | "\\("))
+        .unwrap_or(args.len());
     let mut paths = operands(&args[..starts]);
     if paths.is_empty() {
         paths.push(".".to_string());
     }
-    let mut x = Expr { t: &args[starts..], i: 0, acts: false, depth_first: false, max_depth: usize::MAX, min_depth: 0, batches: Vec::new() };
+    let mut x =
+        Expr { t: &args[starts..], i: 0, acts: false, depth_first: false, max_depth: usize::MAX, min_depth: 0, batches: Vec::new() };
     let parsed = if x.t.is_empty() { Ok(Test::True) } else { x.or() };
     let mut expr = match parsed {
         Ok(_) if x.i < x.t.len() => return fail(cmd, &format!("unexpected `{}'", x.t[x.i].text)),
@@ -1547,7 +1630,18 @@ pub fn find(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     if !x.acts {
         expr = Test::And(Box::new(expr), Box::new(Test::Print));
     }
-    let mut f = Finder { sh, out: Out::new(), now: now_ft(), depth_first: x.depth_first, max_depth: x.max_depth, min_depth: x.min_depth, batches: x.batches, prune: false, quit: false, r: 0 };
+    let mut f = Finder {
+        sh,
+        out: Out::new(),
+        now: now_ft(),
+        depth_first: x.depth_first,
+        max_depth: x.max_depth,
+        min_depth: x.min_depth,
+        batches: x.batches,
+        prune: false,
+        quit: false,
+        r: 0,
+    };
     for p in &paths {
         match stat(p) {
             Some(mut e) => {
@@ -1606,7 +1700,11 @@ fn kind_of(d: &[u8], size: u64) -> String {
                 1 => "native",
                 _ => "unknown subsystem",
             };
-            return format!("PE32{} executable {}({ui}) {arch}, for MS Windows", if plus { "+" } else { "" }, if dll { "(DLL) " } else { "" });
+            return format!(
+                "PE32{} executable {}({ui}) {arch}, for MS Windows",
+                if plus { "+" } else { "" },
+                if dll { "(DLL) " } else { "" }
+            );
         }
         return "MS-DOS executable".to_string();
     }
@@ -1681,7 +1779,9 @@ fn kind_of(d: &[u8], size: u64) -> String {
         format!("{} script, ", text.lines().next().unwrap_or("").trim_start_matches("#!").trim())
     } else if text.trim_start().starts_with("<?xml") {
         "XML 1.0 document, ".to_string()
-    } else if text.trim_start().to_ascii_lowercase().starts_with("<!doctype html") || text.trim_start().to_ascii_lowercase().starts_with("<html") {
+    } else if text.trim_start().to_ascii_lowercase().starts_with("<!doctype html")
+        || text.trim_start().to_ascii_lowercase().starts_with("<html")
+    {
         "HTML document, ".to_string()
     } else if text.trim_start().starts_with(['{', '[']) && text.trim_end().ends_with(['}', ']']) {
         "JSON text data, ".to_string()
@@ -1771,9 +1871,19 @@ fn others_bit(spec: &str) -> Option<bool> {
 
 /// Whether a file's access list is its own (it takes nothing from the folder it is in).
 fn own_access_list(path: &str) -> bool {
-    type Named = unsafe extern "system" fn(*const u16, u32, u32, *mut *mut c_void, *mut *mut c_void, *mut *mut c_void, *mut *mut c_void, *mut isize) -> u32;
+    type Named = unsafe extern "system" fn(
+        *const u16,
+        u32,
+        u32,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut isize,
+    ) -> u32;
     type Control = unsafe extern "system" fn(isize, *mut u16, *mut u32) -> BOOL;
-    let (named, control) = (lazy_fn("advapi32.dll", b"GetNamedSecurityInfoW\0"), lazy_fn("advapi32.dll", b"GetSecurityDescriptorControl\0"));
+    let (named, control) =
+        (lazy_fn("advapi32.dll", b"GetNamedSecurityInfoW\0"), lazy_fn("advapi32.dll", b"GetSecurityDescriptorControl\0"));
     if named.is_null() || control.is_null() {
         return false;
     }

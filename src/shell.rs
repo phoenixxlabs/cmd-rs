@@ -166,7 +166,11 @@ fn pe_subsystem(path: &str) -> u16 {
             let pe = u32::from_le_bytes([buf[0x3C], buf[0x3D], buf[0x3E], buf[0x3F]]) as usize;
             let mut hdr = [0u8; 0x60];
             let mut got = 0u32;
-            if SetFilePointerEx(h, pe as i64, null_mut(), FILE_BEGIN) != 0 && ReadFile(h, hdr.as_mut_ptr(), hdr.len() as u32, &mut got, null_mut()) != 0 && got as usize >= 0x5E && &hdr[..4] == b"PE\0\0" {
+            if SetFilePointerEx(h, pe as i64, null_mut(), FILE_BEGIN) != 0
+                && ReadFile(h, hdr.as_mut_ptr(), hdr.len() as u32, &mut got, null_mut()) != 0
+                && got as usize >= 0x5E
+                && &hdr[..4] == b"PE\0\0"
+            {
                 sub = u16::from_le_bytes([hdr[0x5C], hdr[0x5D]]);
             }
         }
@@ -307,7 +311,10 @@ impl Shell {
                     let src = self.fd(*m);
                     let mut dup = INVALID_HANDLE_VALUE;
                     let me = unsafe { GetCurrentProcess() };
-                    if src == INVALID_HANDLE_VALUE || src == 0 || unsafe { DuplicateHandle(me, src, me, &mut dup, 0, 1, DUPLICATE_SAME_ACCESS) } == 0 {
+                    if src == INVALID_HANDLE_VALUE
+                        || src == 0
+                        || unsafe { DuplicateHandle(me, src, me, &mut dup, 0, 1, DUPLICATE_SAME_ACCESS) } == 0
+                    {
                         errln(&format!("The handle could not be duplicated\r\nduring redirection of handle {}.", r.fd));
                         INVALID_HANDLE_VALUE
                     } else {
@@ -322,9 +329,18 @@ impl Shell {
                     let wt = w(&target);
                     let h = unsafe {
                         match kind {
-                            RKind::In => CreateFileW(wt.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0),
+                            RKind::In => CreateFileW(
+                                wt.as_ptr(),
+                                GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa,
+                                OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL,
+                                0,
+                            ),
                             RKind::Append => {
-                                let h = CreateFileW(wt.as_ptr(), GENERIC_WRITE, FILE_SHARE_READ, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+                                let h =
+                                    CreateFileW(wt.as_ptr(), GENERIC_WRITE, FILE_SHARE_READ, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
                                 if h != INVALID_HANDLE_VALUE {
                                     SetFilePointerEx(h, 0, null_mut(), FILE_END);
                                 }
@@ -454,8 +470,7 @@ impl Shell {
         let prior = self.batch.last().map_or(0, |b| b.retained.len());
         let r = if name.is_empty() { 0 } else { self.run_command(&name, &tail) };
         let depth = self.batch.len();
-        if !saved.0.is_empty() && depth >= 2
-            && self.batch.last().is_some_and(|b| b.chained && b.direct_line && b.label.is_some()) {
+        if !saved.0.is_empty() && depth >= 2 && self.batch.last().is_some_and(|b| b.chained && b.direct_line && b.label.is_some()) {
             self.batch[depth - 2].retained.push(saved);
         } else {
             self.finish_redirect(saved, prior);
@@ -556,9 +571,7 @@ impl Shell {
     fn missing_program(&mut self, name: &str, pipeline: bool) -> i32 {
         // A missing parent directory has a different diagnostic from a missing executable.
         let bare = strip_quotes(name);
-        if bare.contains('\\') || bare.as_bytes().get(1..3) == Some(b":/")
-            || (pipeline && bare.contains('/') && !bare.ends_with('/'))
-        {
+        if bare.contains('\\') || bare.as_bytes().get(1..3) == Some(b":/") || (pipeline && bare.contains('/') && !bare.ends_with('/')) {
             let full = full_path(&bare);
             if let Some((parent, _)) = full.rsplit_once('\\').filter(|(p, _)| p.len() > 2) {
                 let code = match attrs(parent) {
@@ -632,11 +645,29 @@ impl Shell {
     }
 
     /// Start a program with the current standard handles. `Err` carries the Win32 error.
-    pub fn spawn(&mut self, app: Option<&str>, cmdline: &str, flags: u32, dir: Option<&str>, title: Option<&str>, show: Option<u16>) -> Result<PROCESS_INFORMATION, u32> {
+    pub fn spawn(
+        &mut self,
+        app: Option<&str>,
+        cmdline: &str,
+        flags: u32,
+        dir: Option<&str>,
+        title: Option<&str>,
+        show: Option<u16>,
+    ) -> Result<PROCESS_INFORMATION, u32> {
         self.spawn_with_env(app, cmdline, flags, dir, title, show, false, &Placement::default())
     }
 
-    pub fn spawn_with_env(&mut self, app: Option<&str>, cmdline: &str, mut flags: u32, dir: Option<&str>, title: Option<&str>, show: Option<u16>, original: bool, placement: &Placement) -> Result<PROCESS_INFORMATION, u32> {
+    pub fn spawn_with_env(
+        &mut self,
+        app: Option<&str>,
+        cmdline: &str,
+        mut flags: u32,
+        dir: Option<&str>,
+        title: Option<&str>,
+        show: Option<u16>,
+        original: bool,
+        placement: &Placement,
+    ) -> Result<PROCESS_INFORMATION, u32> {
         let mut attributes = LaunchAttributes::new(placement)?;
         if placement.affinity.is_some() {
             flags |= CREATE_SUSPENDED; // until the requested CPU mask is in place
@@ -697,10 +728,8 @@ impl Shell {
             if let Some(group) = &placement.affinity {
                 // This is exclusively the new, still-suspended child. Never
                 // change the shell's affinity or run a child after a setup error.
-                let placed = placement.node.is_none()
-                    || SetThreadGroupAffinity(pi.hThread, group, null_mut()) != 0;
-                if !placed || SetProcessAffinityMask(pi.hProcess, group.mask) == 0
-                    || ResumeThread(pi.hThread) == u32::MAX {
+                let placed = placement.node.is_none() || SetThreadGroupAffinity(pi.hThread, group, null_mut()) != 0;
+                if !placed || SetProcessAffinityMask(pi.hProcess, group.mask) == 0 || ResumeThread(pi.hThread) == u32::MAX {
                     let error = last_error();
                     TerminateProcess(pi.hProcess, 1);
                     CloseHandle(pi.hThread);
@@ -730,7 +759,8 @@ impl Shell {
             WaitForSingleObject(pi.hProcess, INFINITE);
             let mut code = 0u32;
             GetExitCodeProcess(pi.hProcess, &mut code);
-            let (mut made, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let (mut made, mut ended, mut kernel, mut user) =
+                (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
             if GetProcessTimes(pi.hProcess, &mut made, &mut ended, &mut kernel, &mut user) != 0 {
                 self.child_times.0 += user.as_u64();
                 self.child_times.1 += kernel.as_u64();
@@ -815,7 +845,8 @@ impl Shell {
         }
         let mut image = [0u16; 600];
         let mut n = image.len() as u32;
-        let console = unsafe { QueryFullProcessImageNameW(info.hProcess, 0, image.as_mut_ptr(), &mut n) } != 0 && pe_subsystem(&String::from_utf16_lossy(&image[..n as usize])) == 3;
+        let console = unsafe { QueryFullProcessImageNameW(info.hProcess, 0, image.as_mut_ptr(), &mut n) } != 0
+            && pe_subsystem(&String::from_utf16_lossy(&image[..n as usize])) == 3;
         if self.in_batch() || console {
             return self.wait(PROCESS_INFORMATION { hProcess: info.hProcess, hThread: 0, dwProcessId: 0, dwThreadId: 0 });
         }
@@ -927,7 +958,8 @@ impl Shell {
             let rem_suffix = matches!(built_in, Some((cmd, suffix))
                 if cmd.name == "rem" && !suffix.is_empty() && !builtin::wants_help(suffix));
             // (find . -name x and sort -n are ours to run, though FIND.EXE and SORT.EXE are programs)
-            if !name.is_empty() && (built_in.is_none() || rem_suffix)
+            if !name.is_empty()
+                && (built_in.is_none() || rem_suffix)
                 && !(self.bridge && crate::unix::wanted(&name, &self.late(&c.tail)).is_some())
             {
                 if let Some(path) = self.find_program(&name) {
@@ -954,11 +986,7 @@ impl Shell {
             }
         }
         let source = show(stage, true);
-        let text = if matches!(stage, Node::Block(..)) {
-            self.for_expand(&source).into_owned()
-        } else {
-            self.late(&source)
-        };
+        let text = if matches!(stage, Node::Block(..)) { self.for_expand(&source).into_owned() } else { self.late(&source) };
         let bridge = if self.bridge { " /BRIDGE" } else { "" };
         let sink = if pipe_to_rem { " /PIPE:REM" } else { "" };
         let cmdline = format!("\"{}\"{bridge}{sink} /S /D /c\" {text}\"", self.self_exe);
@@ -1022,9 +1050,7 @@ impl Shell {
                     Self::syntax_error(&PErr::Unexpected(value));
                     return 1;
                 }
-                let threshold = value.parse::<i32>().unwrap_or_else(|_| {
-                    if value.starts_with('-') { i32::MIN } else { i32::MAX }
-                });
+                let threshold = value.parse::<i32>().unwrap_or_else(|_| if value.starts_with('-') { i32::MIN } else { i32::MAX });
                 (if level { self.errorlevel } else { 2 }) >= threshold
             }
             Cond::Defined(v) => self.var(&self.late(v)).is_some(),
@@ -1117,7 +1143,8 @@ impl Shell {
         match &f.kind {
             ForKind::Range => {
                 let nums: Vec<i64> = set.split(is_delim).filter(|t| !t.is_empty()).map(|t| parse_int(t).unwrap_or(0)).collect();
-                let (start, step, end) = (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0), nums.get(2).copied().unwrap_or(0));
+                let (start, step, end) =
+                    (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0), nums.get(2).copied().unwrap_or(0));
                 let mut i = start;
                 while if step >= 0 { i <= end } else { i >= end } {
                     if !self.for_body(f, &[(f.var, (i as i32).to_string())]) {
@@ -1142,7 +1169,10 @@ impl Shell {
                             None => String::new(),
                         };
                         let names: Vec<String> = match Find::new(&pat) {
-                            Ok(it) => it.filter(|e| !e.is_dots() && e.is_dir() == dirs && (dirs || e.attr & FILE_ATTRIBUTE_HIDDEN == 0)).map(|e| e.name).collect(),
+                            Ok(it) => it
+                                .filter(|e| !e.is_dots() && e.is_dir() == dirs && (dirs || e.attr & FILE_ATTRIBUTE_HIDDEN == 0))
+                                .map(|e| e.name)
+                                .collect(),
                             Err(_) => Vec::new(),
                         };
                         for name in names {
@@ -1268,7 +1298,9 @@ impl Shell {
         // CMD selects a set of positions, binding the results left to right.
         // Repeated positions still reserve variable slots.
         tokens.retain(|&t| (1..=31).contains(&t));
-        if tokens.is_empty() && !rest { return; }
+        if tokens.is_empty() && !rest {
+            return;
+        }
         let slots = tokens.len();
         tokens.sort_unstable();
         tokens.dedup();
@@ -1294,7 +1326,11 @@ impl Shell {
                 if data.starts_with(&[0xff, 0xfe]) {
                     continue;
                 }
-                if data.is_ascii() { String::from_utf8(data).unwrap_or_default() } else { io::decode(&data, self.cp) }
+                if data.is_ascii() {
+                    String::from_utf8(data).unwrap_or_default()
+                } else {
+                    io::decode(&data, self.cp)
+                }
             };
             for raw in input.split('\n').skip(skip) {
                 let line = if literal { raw } else { raw.trim_end_matches('\r') };
@@ -1424,7 +1460,9 @@ impl Shell {
             let part = &rest[..len];
             if let Some(z) = part.iter().position(|&c| c == 0) {
                 joined.extend_from_slice(&part[..z]);
-                if b.pos < b.data.len() { continue; }
+                if b.pos < b.data.len() {
+                    continue;
+                }
             } else if joined.is_empty() {
                 break part;
             } else {
@@ -1551,7 +1589,8 @@ impl Shell {
     pub fn goto(&mut self, label: &str) -> bool {
         let cp = self.cp;
         let Some(b) = self.batch.last_mut() else { return false };
-        let want: String = label.trim_start_matches(':').chars().take_while(|c| !matches!(c, ' ' | '\t' | ':' | '+')).collect::<String>().to_lowercase();
+        let want: String =
+            label.trim_start_matches(':').chars().take_while(|c| !matches!(c, ' ' | '\t' | ':' | '+')).collect::<String>().to_lowercase();
         if want.is_empty() {
             return false;
         }
@@ -1563,14 +1602,14 @@ impl Shell {
                 let line = &data[pos..end];
                 // The label scanner allows one initial byte before leading
                 // separators, including '@' in the common '@:label' idiom.
-                let t = if line.first() == Some(&b':') {
-                    0
-                } else {
-                    1 + line[1..].iter().take_while(|&&c| is_delim(c as char)).count()
-                };
+                let t = if line.first() == Some(&b':') { 0 } else { 1 + line[1..].iter().take_while(|&&c| is_delim(c as char)).count() };
                 if line.get(t) == Some(&b':') {
                     let text = io::decode(&line[t + 1..], cp);
-                    let name: String = text.trim_start_matches(is_delim).chars().take_while(|c| !matches!(c, ' ' | '\t' | ':' | '+' | '\r' | '\n' | '&' | '|' | '<' | '>')).collect();
+                    let name: String = text
+                        .trim_start_matches(is_delim)
+                        .chars()
+                        .take_while(|c| !matches!(c, ' ' | '\t' | ':' | '+' | '\r' | '\n' | '&' | '|' | '<' | '>'))
+                        .collect();
                     if name.to_lowercase() == want {
                         return Some(end);
                     }
@@ -1638,9 +1677,7 @@ impl Shell {
         let mut args = vec![name.to_string()];
         args.extend(split_args(tail));
         let was_in_batch = self.in_batch();
-        let transfer = self.batch.last()
-            .filter(|b| !called && b.direct_line)
-            .and_then(|b| b.label.clone());
+        let transfer = self.batch.last().filter(|b| !called && b.direct_line).and_then(|b| b.label.clone());
         let saved_echo = self.echo;
         let saved_bridge = self.bridge;
         self.batch.push(Batch {
@@ -1771,6 +1808,7 @@ impl Shell {
 /// The arguments of a command line: everything after the program name.
 fn cmdline_args(cmdline: &str) -> &str {
     let t = cmdline.trim_start();
-    let end = if let Some(r) = t.strip_prefix('"') { r.find('"').map_or(t.len(), |i| i + 2) } else { t.find([' ', '\t']).unwrap_or(t.len()) };
+    let end =
+        if let Some(r) = t.strip_prefix('"') { r.find('"').map_or(t.len(), |i| i + 2) } else { t.find([' ', '\t']).unwrap_or(t.len()) };
     t[end.min(t.len())..].trim_start()
 }

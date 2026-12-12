@@ -16,12 +16,7 @@ struct NetResource {
 
 #[link(name = "mpr")]
 extern "system" {
-    fn WNetAddConnection2W(
-        resource: *const NetResource,
-        password: *const u16,
-        user: *const u16,
-        flags: u32,
-    ) -> u32;
+    fn WNetAddConnection2W(resource: *const NetResource, password: *const u16, user: *const u16, flags: u32) -> u32;
     fn WNetGetConnectionW(local: *const u16, remote: *mut u16, size: *mut u32) -> u32;
     fn WNetCancelConnection2W(local: *const u16, flags: u32, force: i32) -> u32;
 }
@@ -87,10 +82,7 @@ impl Drop for Drive {
             return;
         }
         // On shell exit without POPD, release the current directory handle.
-        if cwd()
-            .get(..2)
-            .is_some_and(|d| d.eq_ignore_ascii_case(&self.local))
-        {
+        if cwd().get(..2).is_some_and(|d| d.eq_ignore_ascii_case(&self.local)) {
             let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
             if n > 0 && n < buf.len() {
                 unsafe { SetCurrentDirectoryW(buf.as_ptr()) };

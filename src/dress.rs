@@ -24,7 +24,11 @@ pub fn home_file(name: &str) -> Option<String> {
 fn short(path: &str) -> String {
     if let Some(h) = home() {
         let h = h.trim_end_matches('\\');
-        if path.len() >= h.len() && path.is_char_boundary(h.len()) && path[..h.len()].eq_ignore_ascii_case(h) && (path.len() == h.len() || path.as_bytes()[h.len()] == b'\\') {
+        if path.len() >= h.len()
+            && path.is_char_boundary(h.len())
+            && path[..h.len()].eq_ignore_ascii_case(h)
+            && (path.len() == h.len() || path.as_bytes()[h.len()] == b'\\')
+        {
             return format!("~{}", &path[h.len()..]);
         }
     }
@@ -87,7 +91,8 @@ fn clock(st: &SYSTEMTIME, seconds: bool, twelve: bool) -> String {
 }
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// A prompt written the way bash's PS1 is: \u user, \h host, \w folder, \W its last part, \$ the mark,
 /// \t \T \@ \A the time, \d the date, \n a new line, \e escape, \[ \] around what takes no room.
@@ -119,7 +124,12 @@ pub fn ps1(format: &str, sh: &Shell) -> String {
             'T' => out.push_str(&clock(&st, true, true)),
             'A' => out.push_str(&clock(&st, false, false)),
             '@' => out.push_str(&format!("{} {}", clock(&st, false, true), if st.wHour < 12 { "AM" } else { "PM" })),
-            'd' => out.push_str(&format!("{} {} {:02}", &DAYS[st.wDayOfWeek as usize % 7][..3], &MONTHS[(st.wMonth as usize + 11) % 12][..3], st.wDay)),
+            'd' => out.push_str(&format!(
+                "{} {} {:02}",
+                &DAYS[st.wDayOfWeek as usize % 7][..3],
+                &MONTHS[(st.wMonth as usize + 11) % 12][..3],
+                st.wDay
+            )),
             'n' => out.push_str("\r\n"),
             'r' => out.push('\r'),
             'e' => out.push('\x1b'),
@@ -214,7 +224,11 @@ pub fn welcome_text() -> String {
         clock(&st, false, false)
     ));
     let up = unsafe { GetTickCount64() } / 1000;
-    let up = if up >= 86400 { format!("{} days, {}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60) } else { format!("{}:{:02}", up / 3600, up / 60 % 60) };
+    let up = if up >= 86400 {
+        format!("{} days, {}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60)
+    } else {
+        format!("{}:{:02}", up / 3600, up / 60 % 60)
+    };
     let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe { GlobalMemoryStatusEx(&mut memory) };
     let used = memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys);

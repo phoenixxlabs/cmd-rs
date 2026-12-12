@@ -46,13 +46,15 @@ fn shell_execute(file: &str, params: &str, dir: Option<&str>, show: u16) -> Resu
 
 fn placement_arg(p: &mut Placement, flag: &str, arg: &str, node: &mut GROUP_AFFINITY, mask: &mut Option<usize>) -> Option<()> {
     match flag {
-        "machine" => p.machine = Some(match arg.to_ascii_lowercase().as_str() {
-            "x86" => 0x014c,
-            "amd64" => 0x8664,
-            "arm" => 0x01c4,
-            "arm64" => 0xaa64,
-            _ => return None,
-        }),
+        "machine" => {
+            p.machine = Some(match arg.to_ascii_lowercase().as_str() {
+                "x86" => 0x014c,
+                "amd64" => 0x8664,
+                "arm" => 0x01c4,
+                "arm64" => 0xaa64,
+                _ => return None,
+            })
+        }
         "node" => {
             let id = u16::try_from(arg.parse::<i32>().ok()?).ok()?;
             if unsafe { GetNumaNodeProcessorMaskEx(id, node) } == 0 || node.mask == 0 {

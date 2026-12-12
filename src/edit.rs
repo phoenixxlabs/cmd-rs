@@ -63,7 +63,11 @@ fn clipboard() -> Option<String> {
     type Close = unsafe extern "system" fn() -> BOOL;
     type Lock = unsafe extern "system" fn(isize) -> *const u16;
     type Unlock = unsafe extern "system" fn(isize) -> BOOL;
-    let (open, get, close) = (lazy_fn("user32.dll", b"OpenClipboard\0"), lazy_fn("user32.dll", b"GetClipboardData\0"), lazy_fn("user32.dll", b"CloseClipboard\0"));
+    let (open, get, close) = (
+        lazy_fn("user32.dll", b"OpenClipboard\0"),
+        lazy_fn("user32.dll", b"GetClipboardData\0"),
+        lazy_fn("user32.dll", b"CloseClipboard\0"),
+    );
     let (lock, unlock) = (lazy_fn("kernel32.dll", b"GlobalLock\0"), lazy_fn("kernel32.dll", b"GlobalUnlock\0"));
     if open.is_null() || get.is_null() || close.is_null() || lock.is_null() || unlock.is_null() {
         return None;
@@ -189,7 +193,10 @@ pub fn expand_alias(sh: &Shell, line: &str) -> String {
     if name.is_empty() {
         return line.to_string();
     }
-    let Some(target) = crate::unix::alias_list(sh).into_iter().find_map(|e| e.split_once('=').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, t)| t.to_string())) else {
+    let Some(target) = crate::unix::alias_list(sh)
+        .into_iter()
+        .find_map(|e| e.split_once('=').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, t)| t.to_string()))
+    else {
         return line.to_string();
     };
     let words: Vec<&str> = rest.split(' ').filter(|p| !p.is_empty()).collect();
@@ -243,14 +250,21 @@ impl Editor {
     /// it, is not judged.
     fn knows(&mut self, sh: &Shell, word: &str) -> Option<bool> {
         let name = word.trim_matches('"');
-        if name.is_empty() || name.starts_with([':', '.', '~']) || name.contains(['\\', '/', '%', '!', '*', '?', '\'', '"', '=', ',', ';']) || name.as_bytes().get(1) == Some(&b':') {
+        if name.is_empty()
+            || name.starts_with([':', '.', '~'])
+            || name.contains(['\\', '/', '%', '!', '*', '?', '\'', '"', '=', ',', ';'])
+            || name.as_bytes().get(1) == Some(&b':')
+        {
             return None;
         }
         if let Some(found) = self.known.iter().find(|k| k.0 == name) {
             return Some(found.1);
         }
         let lower = name.to_ascii_lowercase();
-        let found = crate::builtin::find(name).is_some() || (sh.bridge_mode >= 1 && crate::unix::lookup(&lower).is_some()) || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)) || sh.find_program(name).is_some();
+        let found = crate::builtin::find(name).is_some()
+            || (sh.bridge_mode >= 1 && crate::unix::lookup(&lower).is_some())
+            || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+            || sh.find_program(name).is_some();
         self.known.push((name.to_string(), found));
         Some(found)
     }
@@ -793,7 +807,11 @@ impl Editor {
             if plain_insert && unsafe { GetNumberOfConsoleInputEvents(hin, &mut waiting) } != 0 && waiting > 1 {
                 let mut rec: INPUT_RECORD = unsafe { std::mem::zeroed() };
                 let mut n = 0u32;
-                if unsafe { PeekConsoleInputW(hin, &mut rec, 1, &mut n) } != 0 && n == 1 && rec.EventType == KEY_EVENT && rec.key.uChar >= 32 {
+                if unsafe { PeekConsoleInputW(hin, &mut rec, 1, &mut n) } != 0
+                    && n == 1
+                    && rec.EventType == KEY_EVENT
+                    && rec.key.uChar >= 32
+                {
                     continue;
                 }
             }
@@ -827,7 +845,17 @@ mod tests {
     fn painting_keeps_the_text() {
         let sh = Shell::new();
         let mut ed = Editor { colour: true, ..Default::default() };
-        for line in ["echo \"a b\" %PATH% | find \"x\" > out.txt", "nosuchcommand123 a && dir", "rem all of this", "ls -la 'it is' ^& x", "100% sure ! ok", "", "   ", "(echo a) & @echo b", "\"C:\\Program Files\\x\" y"] {
+        for line in [
+            "echo \"a b\" %PATH% | find \"x\" > out.txt",
+            "nosuchcommand123 a && dir",
+            "rem all of this",
+            "ls -la 'it is' ^& x",
+            "100% sure ! ok",
+            "",
+            "   ",
+            "(echo a) & @echo b",
+            "\"C:\\Program Files\\x\" y",
+        ] {
             let chars: Vec<char> = line.chars().collect();
             assert_eq!(plain(&ed.paint(&sh, &chars)), line);
         }

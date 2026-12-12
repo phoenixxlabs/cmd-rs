@@ -108,17 +108,7 @@ fn read_messages(file: &str, messages: &[u32]) -> Option<Vec<String>> {
     let mut complete = true;
     for &id in messages {
         // FROM_HMODULE | IGNORE_INSERTS. Keep literal batch parameters intact.
-        let len = unsafe {
-            FormatMessageW(
-                0xa00,
-                module as *const _,
-                id,
-                0,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                null(),
-            )
-        };
+        let len = unsafe { FormatMessageW(0xa00, module as *const _, id, 0, buf.as_mut_ptr(), buf.len() as u32, null()) };
         if len == 0 {
             complete = false;
             break;

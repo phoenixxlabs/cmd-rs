@@ -307,7 +307,15 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
                         zero = false;
                     }
                 }
-                sign = if x < 0.0 { "-".into() } else if plus { "+".into() } else if space { " ".into() } else { String::new() };
+                sign = if x < 0.0 {
+                    "-".into()
+                } else if plus {
+                    "+".into()
+                } else if space {
+                    " ".into()
+                } else {
+                    String::new()
+                };
             }
             'o' | 'x' | 'X' | 'u' => {
                 let x = val_num(&arg(&mut next)).trunc();
@@ -350,7 +358,15 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
                         body.push('.');
                     }
                 }
-                sign = if x.is_sign_negative() && !x.is_nan() { "-".into() } else if plus { "+".into() } else if space { " ".into() } else { String::new() };
+                sign = if x.is_sign_negative() && !x.is_nan() {
+                    "-".into()
+                } else if plus {
+                    "+".into()
+                } else if space {
+                    " ".into()
+                } else {
+                    String::new()
+                };
             }
             'c' => {
                 numeric = false;
@@ -1204,7 +1220,11 @@ impl<'s, 'p> Awk<'s, 'p> {
                 want(1, 1)?;
                 let spec = self.str(&args[0])?;
                 let p: Vec<&str> = spec.split_whitespace().collect();
-                let stamp = if p.len() >= 6 { super::sys::when(&format!("{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}", p[0], p[1], p[2], p[3], p[4], p[5]), false) } else { None };
+                let stamp = if p.len() >= 6 {
+                    super::sys::when(&format!("{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}", p[0], p[1], p[2], p[3], p[4], p[5]), false)
+                } else {
+                    None
+                };
                 Val::Num(stamp.map_or(-1.0, |ft| super::unix_secs(ft) as f64))
             }
             _ => return err(format!("{name} is not a function this awk has")),
@@ -1976,7 +1996,11 @@ pub fn awk(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     *argv.entry("0") = Val::Str("awk".into());
     let mut argc = 1;
     for a in rest {
-        let words = if assignment(&a.text).is_some() || a.text == "-" { vec![a.text.clone()] } else { operands(&[Arg { text: a.text.clone(), quoted: a.quoted }]) };
+        let words = if assignment(&a.text).is_some() || a.text == "-" {
+            vec![a.text.clone()]
+        } else {
+            operands(&[Arg { text: a.text.clone(), quoted: a.quoted }])
+        };
         for word in words {
             *argv.entry(&argc.to_string()) = Val::Input(word.into());
             argc += 1;
@@ -2058,7 +2082,7 @@ mod tests {
         assert_eq!(num_str(0.1 + 0.2, "%.6g"), "0.3");
         assert_eq!(num_str(1e20, "%.6g"), "100000000000000000000");
         assert_eq!(num_str(123456789.5, "%.6g"), "1.23457e+08");
-        assert_eq!(num_str(3.14159, "%.2f"), "3.14");
+        assert_eq!(num_str(std::f64::consts::PI, "%.2f"), "3.14");
     }
 
     #[test]
@@ -2067,7 +2091,10 @@ mod tests {
         let s = |x: &str| Val::Str(x.into());
         assert_eq!(sprintf("%5d|%-5d|%05d|%+d", &[n(42.0), n(42.0), n(42.0), n(42.0)], "%.6g"), "   42|42   |00042|+42");
         assert_eq!(sprintf("%x %X %o %#x %c%c", &[n(255.0), n(255.0), n(8.0), n(255.0), n(65.0), s("hello")], "%.6g"), "ff FF 10 0xff Ah");
-        assert_eq!(sprintf("%.2f %8.3f %e %g %g %g", &[n(3.14159), n(2.5), n(1500.0), n(0.0001), n(1e-5), n(1234567.0)], "%.6g"), "3.14    2.500 1.500000e+03 0.0001 1e-05 1.23457e+06");
+        assert_eq!(
+            sprintf("%.2f %8.3f %e %g %g %g", &[n(std::f64::consts::PI), n(2.5), n(1500.0), n(0.0001), n(1e-5), n(1234567.0)], "%.6g"),
+            "3.14    2.500 1.500000e+03 0.0001 1e-05 1.23457e+06"
+        );
         assert_eq!(sprintf("[%5s][%-5s][%.2s] 100%% %d", &[s("ab"), s("ab"), s("abcdef"), s("7x")], "%.6g"), "[   ab][ab   ][ab] 100% 7");
         assert_eq!(sprintf("%*d|%-*d|%.*f", &[n(4.0), n(7.0), n(4.0), n(7.0), n(1.0), n(2.55)], "%.6g"), "   7|7   |2.5");
         assert_eq!(sprintf("%d %s", &[], "%.6g"), "0 ");

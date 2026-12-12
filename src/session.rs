@@ -36,37 +36,26 @@ pub fn redirect_enabled() -> bool {
 
 /// Only match the resolved system interpreter, never an arbitrary cmd.exe.
 pub fn redirect_system_cmd(path: &str) -> bool {
-    if !path
-        .rsplit('\\')
-        .next()
-        .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"))
-        || !redirect_enabled()
-    {
+    if !path.rsplit('\\').next().is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe")) || !redirect_enabled() {
         return false;
     }
     let mut dir = [0u16; 261];
     let n = unsafe { crate::win::GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
     n > 0
         && n < dir.len()
-        && path.rsplit_once('\\').is_some_and(|(parent, _)| {
-            parent.eq_ignore_ascii_case(&String::from_utf16_lossy(&dir[..n]))
-        })
+        && path.rsplit_once('\\').is_some_and(|(parent, _)| parent.eq_ignore_ascii_case(&String::from_utf16_lossy(&dir[..n])))
 }
 
 fn check_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::symlink_metadata(path)?.file_type().is_file() && fs::read(path)? == bytes {
         Ok(())
     } else {
-        Err(io::Error::other(format!(
-            "unexpected contents at {}",
-            path.display()
-        )))
+        Err(io::Error::other(format!("unexpected contents at {}", path.display())))
     }
 }
 
 fn stage(exe: &str) -> io::Result<PathBuf> {
-    let local =
-        get_env("LOCALAPPDATA").ok_or_else(|| io::Error::other("LOCALAPPDATA is missing"))?;
+    let local = get_env("LOCALAPPDATA").ok_or_else(|| io::Error::other("LOCALAPPDATA is missing"))?;
     if !Path::new(&local).is_absolute() || local.contains(';') {
         return Err(io::Error::other("LOCALAPPDATA is not a usable PATH entry"));
     }
@@ -109,15 +98,10 @@ fn assign(name: &str, value: &str) -> io::Result<()> {
 
 pub fn activate(exe: &str, mode: Mode) -> io::Result<()> {
     let dir = stage(exe)?;
-    let dir = dir
-        .to_str()
-        .ok_or_else(|| io::Error::other("invalid session directory"))?;
+    let dir = dir.to_str().ok_or_else(|| io::Error::other("invalid session directory"))?;
     let old = get_env("PATH").unwrap_or_default();
     let mut path = dir.to_owned();
-    for entry in old
-        .split(';')
-        .filter(|s| !old.is_empty() && !s.eq_ignore_ascii_case(dir))
-    {
+    for entry in old.split(';').filter(|s| !old.is_empty() && !s.eq_ignore_ascii_case(dir)) {
         path.push(';');
         path.push_str(entry);
     }
@@ -136,9 +120,7 @@ pub fn activate(exe: &str, mode: Mode) -> io::Result<()> {
         } else {
             assign(name, &targets)?;
         }
-    } else if get_env(name).is_some_and(|v| v.eq_ignore_ascii_case(&targets))
-        && !set_env(name, None)
-    {
+    } else if get_env(name).is_some_and(|v| v.eq_ignore_ascii_case(&targets)) && !set_env(name, None) {
         return Err(io::Error::last_os_error());
     }
     Ok(())

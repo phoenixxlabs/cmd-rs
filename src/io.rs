@@ -248,7 +248,10 @@ pub fn read_key() {
                     break;
                 }
                 // a real character or a non-modifier key going down
-                if rec.EventType == KEY_EVENT && rec.key.bKeyDown != 0 && !matches!(rec.key.wVirtualKeyCode, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91) {
+                if rec.EventType == KEY_EVENT
+                    && rec.key.bKeyDown != 0
+                    && !matches!(rec.key.wVirtualKeyCode, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91)
+                {
                     if rec.key.uChar == 3 {
                         crate::shell::CTRL_C.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
@@ -287,7 +290,15 @@ pub fn console_height() -> usize {
 /// Read a whole file.
 pub fn read_file(path: &str) -> Result<Vec<u8>, u32> {
     unsafe {
-        let h = CreateFileW(w(path).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, 0, 0);
+        let h = CreateFileW(
+            w(path).as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            0,
+        );
         if h == INVALID_HANDLE_VALUE {
             return Err(last_error());
         }

@@ -373,7 +373,8 @@ pub fn diff(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         Err(e) => return fail(cmd, &e) + 1,
     };
     let unified = context.or((o.any(&["u", "unified", "c"])).then_some(3));
-    let typed: String = split(tail).iter().filter(|w| w.text.starts_with('-') && w.text.len() > 1).map(|w| format!(" {}", w.text)).collect();
+    let typed: String =
+        split(tail).iter().filter(|w| w.text.starts_with('-') && w.text.len() > 1).map(|w| format!(" {}", w.text)).collect();
     let mut d = Diff {
         cmd,
         unified,

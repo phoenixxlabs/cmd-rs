@@ -32,7 +32,11 @@ pub fn set(sh: &mut Shell, args: &str) -> i32 {
     if a.as_bytes().get(..2).is_some_and(|s| s.eq_ignore_ascii_case(b"/a")) {
         return arith(sh, &a[2..]);
     }
-    let (prompted, a) = if a.as_bytes().get(..2).is_some_and(|s| s.eq_ignore_ascii_case(b"/p")) { (true, a[2..].trim_start_matches([' ', '\t'])) } else { (false, a) };
+    let (prompted, a) = if a.as_bytes().get(..2).is_some_and(|s| s.eq_ignore_ascii_case(b"/p")) {
+        (true, a[2..].trim_start_matches([' ', '\t']))
+    } else {
+        (false, a)
+    };
     // set "name=value": the quotes are not part of it, and anything after the last quote is ignored
     let text = match a.strip_prefix('"') {
         Some(body) => match body.rfind('"') {
@@ -50,7 +54,11 @@ pub fn set(sh: &mut Shell, args: &str) -> i32 {
         let prefix = text.trim_end();
         let mut any = false;
         for (k, v) in env_entries(&env_block()) {
-            if !k.starts_with('=') && k.len() >= prefix.len() && k.is_char_boundary(prefix.len()) && k[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            if !k.starts_with('=')
+                && k.len() >= prefix.len()
+                && k.is_char_boundary(prefix.len())
+                && k[..prefix.len()].eq_ignore_ascii_case(prefix)
+            {
                 outln(&format!("{k}={v}"));
                 any = true;
             }
@@ -136,7 +144,10 @@ enum Tok {
     Op(&'static str),
 }
 
-const OPS: [&str; 26] = ["<<=", ">>=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "(", ")", "!", "~", "-", "*", "/", "%", "+", "&", "^", "|", "=", ","];
+const OPS: [&str; 26] = [
+    "<<=", ">>=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "(", ")", "!", "~", "-", "*", "/", "%", "+", "&", "^", "|",
+    "=", ",",
+];
 
 fn number(text: &str) -> Result<i32, i32> {
     let (digits, radix) = if let Some(h) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {

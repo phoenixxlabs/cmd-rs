@@ -476,10 +476,11 @@ impl<'a> Parser<'a> {
                 }
                 // (the same test as the command's own word splitting makes: an apostrophe inside a word,
                 // or one that nothing closes, is not a quote)
-                QUOTE if single && {
-                    let end = self.s[self.i..].iter().position(|&d| d == NEWLINE).map_or(self.s.len(), |p| self.i + p);
-                    crate::unix::opens_quote(&tail.chars().collect::<Vec<_>>(), &self.s[self.i + 1..end])
-                } =>
+                QUOTE
+                    if single && {
+                        let end = self.s[self.i..].iter().position(|&d| d == NEWLINE).map_or(self.s.len(), |p| self.i + p);
+                        crate::unix::opens_quote(&tail.chars().collect::<Vec<_>>(), &self.s[self.i + 1..end])
+                    } =>
                 {
                     tail.push(c);
                     self.i += 1;
@@ -1185,7 +1186,13 @@ mod tests {
         assert_eq!(c.tail, " foo2");
         assert_eq!(c.redirs[0].fd, 1);
         let Node::Simple(c) = parse1("prog >>log.txt 2>&1") else { panic!() };
-        assert_eq!(c.redirs, vec![Redir { fd: 1, kind: RKind::Append, target: "log.txt".into() }, Redir { fd: 2, kind: RKind::Dup(1), target: String::new() }]);
+        assert_eq!(
+            c.redirs,
+            vec![
+                Redir { fd: 1, kind: RKind::Append, target: "log.txt".into() },
+                Redir { fd: 2, kind: RKind::Dup(1), target: String::new() }
+            ]
+        );
     }
 
     #[test]

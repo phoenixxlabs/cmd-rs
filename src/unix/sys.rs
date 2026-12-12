@@ -64,11 +64,7 @@ fn processes() -> Vec<Proc> {
     let mut v = Vec::new();
     let mut at = 0usize;
     // NT returns the caller's pointer-width layout, including under WOW64.
-    let (header, stride, state_offset) = if cfg!(target_pointer_width = "64") {
-        (256, 80, 68)
-    } else {
-        (184, 64, 52)
-    };
+    let (header, stride, state_offset) = if cfg!(target_pointer_width = "64") { (256, 80, 68) } else { (184, 64, 52) };
     while at + header <= total {
         let u32_at = |o: usize| unsafe { ((base + at + o) as *const u32).read_unaligned() };
         let u64_at = |o: usize| unsafe { ((base + at + o) as *const u64).read_unaligned() };
@@ -79,7 +75,11 @@ fn processes() -> Vec<Proc> {
         } else {
             (u32_at(60) as usize, u32_at(68), u32_at(72), u32_at(132) as u64, u32_at(104) as u64)
         };
-        let name = if name_len > 0 && name_at >= base && name_at.saturating_add(name_len * 2) <= base + total { String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name_at as *const u16, name_len) }) } else { String::new() };
+        let name = if name_len > 0 && name_at >= base && name_at.saturating_add(name_len * 2) <= base + total {
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name_at as *const u16, name_len) })
+        } else {
+            String::new()
+        };
         let (mut running, mut suspended) = (false, threads > 0);
         for t in 0..threads {
             let o = header + t * stride;
@@ -99,7 +99,13 @@ fn processes() -> Vec<Proc> {
             cpu: u64_at(40) + u64_at(48),
             commit,
             rss,
-            state: if running { 'R' } else if suspended { 'T' } else { 'S' },
+            state: if running {
+                'R'
+            } else if suspended {
+                'T'
+            } else {
+                'S'
+            },
         });
         let next = u32_at(0) as usize;
         if next == 0 {
@@ -247,7 +253,9 @@ impl Watch {
         if self.by_memory {
             shown.sort_by(|a, b| b.1.rss.cmp(&a.1.rss).then(a.1.pid.cmp(&b.1.pid)));
         } else {
-            shown.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.1.rss.cmp(&a.1.rss)).then(a.1.pid.cmp(&b.1.pid)));
+            shown.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.1.rss.cmp(&a.1.rss)).then(a.1.pid.cmp(&b.1.pid))
+            });
         }
         let up = unsafe { GetTickCount64() } / 1000;
         let st = crate::win::now();
@@ -255,15 +263,36 @@ impl Watch {
         let (swap, swap_used) = page_files().unwrap_or((0, 0));
         let running = list.iter().filter(|p| p.state == 'R').count();
         let mut lines = vec![
-            format!("top - {:02}:{:02}:{:02} up {} days, {:>2}:{:02}", st.wHour, st.wMinute, st.wSecond, up / 86400, up / 3600 % 24, up / 60 % 60),
+            format!(
+                "top - {:02}:{:02}:{:02} up {} days, {:>2}:{:02}",
+                st.wHour,
+                st.wMinute,
+                st.wSecond,
+                up / 86400,
+                up / 3600 % 24,
+                up / 60 % 60
+            ),
             format!("Tasks: {} total, {running} running, {} sleeping", list.len(), list.len() - running),
             format!("%Cpu(s): {:5.1} us, {:5.1} id   ({} processors)", busy.min(100.0), (100.0 - busy).max(0.0), cores as u32),
-            format!("MiB Mem : {:9.1} total, {:9.1} avail, {:9.1} used", mib(memory.ullTotalPhys), mib(memory.ullAvailPhys), mib(memory.ullTotalPhys - memory.ullAvailPhys)),
+            format!(
+                "MiB Mem : {:9.1} total, {:9.1} avail, {:9.1} used",
+                mib(memory.ullTotalPhys),
+                mib(memory.ullAvailPhys),
+                mib(memory.ullTotalPhys - memory.ullAvailPhys)
+            ),
             format!("MiB Swap: {:9.1} total, {:9.1} free, {:9.1} used", mib(swap), mib(swap.saturating_sub(swap_used)), mib(swap_used)),
             String::new(),
             "    PID USER         VIRT     RES S  %CPU  %MEM     TIME+ COMMAND".to_string(),
         ];
-        let size = |n: u64| if n >= 100 << 30 { format!("{:.0}g", n as f64 / (1u64 << 30) as f64) } else if n >= 10 << 30 { format!("{:.1}g", n as f64 / (1u64 << 30) as f64) } else { (n / 1024).to_string() };
+        let size = |n: u64| {
+            if n >= 100 << 30 {
+                format!("{:.0}g", n as f64 / (1u64 << 30) as f64)
+            } else if n >= 10 << 30 {
+                format!("{:.1}g", n as f64 / (1u64 << 30) as f64)
+            } else {
+                (n / 1024).to_string()
+            }
+        };
         for (percent, p) in shown.iter().take(rows) {
             let owner = match self.owners.get(&p.pid) {
                 Some((start, name)) if *start == p.start => name.clone(),
@@ -277,7 +306,14 @@ impl Watch {
             let hundredths = p.cpu / 100_000;
             let time = format!("{}:{:02}.{:02}", hundredths / 6000, hundredths / 100 % 60, hundredths % 100);
             let owner: String = owner.chars().take(9).collect();
-            lines.push(format!("{:>7} {owner:<9} {:>7} {:>7} {} {percent:>5.1} {share:>5.1} {time:>9} {}", p.pid, size(p.commit), size(p.rss), p.state, p.name));
+            lines.push(format!(
+                "{:>7} {owner:<9} {:>7} {:>7} {} {percent:>5.1} {share:>5.1} {time:>9} {}",
+                p.pid,
+                size(p.commit),
+                size(p.rss),
+                p.state,
+                p.name
+            ));
         }
         for line in &mut lines {
             if line.chars().count() > width {
@@ -306,13 +342,32 @@ pub fn top(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         Ok(n) => n,
         Err(e) => return fail(cmd, &e),
     };
-    let by_memory = o.val(&["o"]).is_some_and(|k| matches!(k.trim_start_matches(['+', '-']).to_ascii_uppercase().as_str(), "%MEM" | "RES" | "MEM"));
+    let by_memory =
+        o.val(&["o"]).is_some_and(|k| matches!(k.trim_start_matches(['+', '-']).to_ascii_uppercase().as_str(), "%MEM" | "RES" | "MEM"));
     let screen = io::stdout();
     let mut mode = 0u32;
-    let vt = io::is_console(screen) && unsafe { GetConsoleMode(screen, &mut mode) != 0 && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 || SetConsoleMode(screen, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) };
+    let vt = io::is_console(screen)
+        && unsafe {
+            GetConsoleMode(screen, &mut mode) != 0
+                && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+                    || SetConsoleMode(screen, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+        };
     let live = vt && !o.any(&["b", "batch"]);
-    let keys = if live { unsafe { CreateFileW(w("CONIN$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, 0) } } else { INVALID_HANDLE_VALUE };
-    let mut watch = Watch { before: Default::default(), stamp: Watch::precise(), owners: Default::default(), tokens: Tokens::new(), accounts: Accounts::new(), by_memory };
+    let keys = if live {
+        unsafe {
+            CreateFileW(w("CONIN$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, 0)
+        }
+    } else {
+        INVALID_HANDLE_VALUE
+    };
+    let mut watch = Watch {
+        before: Default::default(),
+        stamp: Watch::precise(),
+        owners: Default::default(),
+        tokens: Tokens::new(),
+        accounts: Accounts::new(),
+        by_memory,
+    };
     // a first look to measure from, a moment before the one that is shown
     watch.look(0, 0);
     if !nap(if live { 400 } else { (delay * 1000.0).min(1000.0) as u64 }) {
@@ -398,7 +453,10 @@ pub fn power(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         if !io::is_console(io::stdin()) {
             return fail(cmd, "not without a yes: there is no keyboard here to ask at (--yes means it)");
         }
-        io::out(&format!("{} this computer now? Everything that is open will be closed. (y/N) ", if restart { "Restart" } else { "Shut down" }));
+        io::out(&format!(
+            "{} this computer now? Everything that is open will be closed. (y/N) ",
+            if restart { "Restart" } else { "Shut down" }
+        ));
         let answer = io::read_line().unwrap_or_default();
         if !answer.trim_start().starts_with(['y', 'Y']) {
             io::outln("Not done.");
@@ -498,7 +556,9 @@ pub fn ps(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                     chosen = true;
                     break;
                 }
-                _ => return fail(cmd, &format!("unsupported option '{c}' (ps, ps -e, ps -f, ps -ef, ps aux and ps -p pid are understood)")),
+                _ => {
+                    return fail(cmd, &format!("unsupported option '{c}' (ps, ps -e, ps -f, ps -ef, ps aux and ps -p pid are understood)"))
+                }
             }
         }
     }
@@ -546,12 +606,28 @@ pub fn ps(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         let percent = if p.start == 0 { 0.0 } else { p.cpu as f64 * 100.0 / elapsed as f64 };
         let line = if full || user || bsd {
             let command = command_line(p.pid, &mut scratch).filter(|c| !c.is_empty()).unwrap_or_else(|| p.name.clone());
-            let owner = if bsd && !user && !full { String::new() } else { tokens.user(p.pid, &mut accounts).unwrap_or_else(|| "?".to_string()) };
+            let owner =
+                if bsd && !user && !full { String::new() } else { tokens.user(p.pid, &mut accounts).unwrap_or_else(|| "?".to_string()) };
             if full {
-                format!("{owner:<8} {:>7} {:>7} {:>2} {:>5} {tty:<8} {:>8} {command}", p.pid, p.parent, percent as u64, started(p.start, now), cpu_clock(p.cpu, false))
+                format!(
+                    "{owner:<8} {:>7} {:>7} {:>2} {:>5} {tty:<8} {:>8} {command}",
+                    p.pid,
+                    p.parent,
+                    percent as u64,
+                    started(p.start, now),
+                    cpu_clock(p.cpu, false)
+                )
             } else if user {
                 let share = if memory.ullTotalPhys == 0 { 0.0 } else { p.rss as f64 * 100.0 / memory.ullTotalPhys as f64 };
-                format!("{owner:<8} {:>7} {percent:>4.1} {share:>4.1} {:>6} {:>5} {tty:<8} {:<4} {:>5} {:>6} {command}", p.pid, p.commit / 1024, p.rss / 1024, p.state, started(p.start, now), cpu_clock(p.cpu, true))
+                format!(
+                    "{owner:<8} {:>7} {percent:>4.1} {share:>4.1} {:>6} {:>5} {tty:<8} {:<4} {:>5} {:>6} {command}",
+                    p.pid,
+                    p.commit / 1024,
+                    p.rss / 1024,
+                    p.state,
+                    started(p.start, now),
+                    cpu_clock(p.cpu, true)
+                )
             } else {
                 format!("{:>7} {tty:<8} {:<4} {:>6} {command}", p.pid, p.state, cpu_clock(p.cpu, true))
             }
@@ -608,12 +684,21 @@ fn ask_to_close(pid: u32) -> bool {
         }
         1
     }
-    let (list, owner, post) = (lazy_fn("user32.dll", b"EnumWindows "), lazy_fn("user32.dll", b"GetWindowThreadProcessId "), lazy_fn("user32.dll", b"PostMessageW "));
+    let (list, owner, post) = (
+        lazy_fn("user32.dll", b"EnumWindows "),
+        lazy_fn("user32.dll", b"GetWindowThreadProcessId "),
+        lazy_fn("user32.dll", b"PostMessageW "),
+    );
     if list.is_null() || owner.is_null() || post.is_null() {
         return false;
     }
     unsafe {
-        let mut ask = Ask { pid, asked: 0, owner: std::mem::transmute::<*const c_void, Owner>(owner), post: std::mem::transmute::<*const c_void, Post>(post) };
+        let mut ask = Ask {
+            pid,
+            asked: 0,
+            owner: std::mem::transmute::<*const c_void, Owner>(owner),
+            post: std::mem::transmute::<*const c_void, Post>(post),
+        };
         std::mem::transmute::<*const c_void, Enum>(list)(each, &mut ask as *mut Ask as isize);
         ask.asked > 0
     }
@@ -862,7 +947,11 @@ fn print_environment() {
 }
 
 fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '(' | ')')))
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '(' | ')'))
+    })
 }
 
 pub fn env(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
@@ -958,7 +1047,8 @@ fn path_list(value: &str) -> String {
     let mut items: Vec<String> = Vec::new();
     let mut cur = String::new();
     for (i, &ch) in chars.iter().enumerate() {
-        let drive = cur.len() == 1 && cur.starts_with(|c: char| c.is_ascii_alphabetic()) && matches!(chars.get(i + 1), None | Some('\\' | '/'));
+        let drive =
+            cur.len() == 1 && cur.starts_with(|c: char| c.is_ascii_alphabetic()) && matches!(chars.get(i + 1), None | Some('\\' | '/'));
         if ch == ':' && !drive {
             items.push(std::mem::take(&mut cur));
         } else {
@@ -966,7 +1056,11 @@ fn path_list(value: &str) -> String {
         }
     }
     items.push(cur);
-    let parts: Vec<String> = items.iter().filter(|s| !s.is_empty()).map(|item| if item.starts_with(['/', '~', '.']) { to_windows(&dollars(item)) } else { dollars(item) }).collect();
+    let parts: Vec<String> = items
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|item| if item.starts_with(['/', '~', '.']) { to_windows(&dollars(item)) } else { dollars(item) })
+        .collect();
     parts.join(";")
 }
 
@@ -1024,7 +1118,12 @@ pub fn uname(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         (&["o", "operating-system"][..], "Windows".to_string()),
     ];
     let nothing_asked = !all && !fields.iter().any(|(names, _)| o.any(names));
-    let shown: Vec<&str> = fields.iter().enumerate().filter(|(i, (names, _))| all || o.any(names) || (nothing_asked && *i == 0)).map(|(_, (_, v))| v.as_str()).collect();
+    let shown: Vec<&str> = fields
+        .iter()
+        .enumerate()
+        .filter(|(i, (names, _))| all || o.any(names) || (nothing_asked && *i == 0))
+        .map(|(_, (_, v))| v.as_str())
+        .collect();
     Out::new().line(&shown.join(" "));
     0
 }
@@ -1133,13 +1232,32 @@ pub fn free(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     type Get = unsafe extern "system" fn(*mut Performance, u32) -> BOOL;
     let mut p = Performance { size: std::mem::size_of::<Performance>() as u32, ..Default::default() };
     let get = lazy_fn("kernel32.dll", b"K32GetPerformanceInfo\0");
-    let cache = if !get.is_null() && unsafe { std::mem::transmute::<*const c_void, Get>(get)(&mut p, p.size) } != 0 { (p.system_cache as u64 * p.page_size as u64).min(m.ullAvailPhys) } else { 0 };
+    let cache = if !get.is_null() && unsafe { std::mem::transmute::<*const c_void, Get>(get)(&mut p, p.size) } != 0 {
+        (p.system_cache as u64 * p.page_size as u64).min(m.ullAvailPhys)
+    } else {
+        0
+    };
     let mut out = Out::new();
     out.line(&format!("{:<7} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}", "", "total", "used", "free", "shared", "buff/cache", "available"));
-    out.line(&format!("{:<7} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}", "Mem:", show(m.ullTotalPhys), show(m.ullTotalPhys - m.ullAvailPhys), show(m.ullAvailPhys - cache), show(0), show(cache), show(m.ullAvailPhys)));
+    out.line(&format!(
+        "{:<7} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}",
+        "Mem:",
+        show(m.ullTotalPhys),
+        show(m.ullTotalPhys - m.ullAvailPhys),
+        show(m.ullAvailPhys - cache),
+        show(0),
+        show(cache),
+        show(m.ullAvailPhys)
+    ));
     out.line(&format!("{:<7} {:>11} {:>11} {:>11}", "Swap:", show(swap), show(swap_used), show(swap.saturating_sub(swap_used))));
     if o.any(&["t", "total"]) {
-        out.line(&format!("{:<7} {:>11} {:>11} {:>11}", "Total:", show(m.ullTotalPhys + swap), show(m.ullTotalPhys - m.ullAvailPhys + swap_used), show(m.ullAvailPhys - cache + swap.saturating_sub(swap_used))));
+        out.line(&format!(
+            "{:<7} {:>11} {:>11} {:>11}",
+            "Total:",
+            show(m.ullTotalPhys + swap),
+            show(m.ullTotalPhys - m.ullAvailPhys + swap_used),
+            show(m.ullAvailPhys - cache + swap.saturating_sub(swap_used))
+        ));
     }
     0
 }
@@ -1263,7 +1381,8 @@ pub fn time(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     // processor time: what this shell used itself (a built-in command runs in it) and what the programs
     // it started and waited for used. Programs those started in turn are not counted.
     let used = |sh: &Shell| -> (u64, u64) {
-        let (mut made, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let (mut made, mut ended, mut kernel, mut user) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
         unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut ended, &mut kernel, &mut user) };
         (user.as_u64() + sh.child_times.0, kernel.as_u64() + sh.child_times.1)
     };
@@ -1348,7 +1467,8 @@ pub fn time_text(format: &str, unix: i64, utc: bool) -> String {
 
 fn strftime(format: &str, m: &Moment) -> String {
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const LONG_MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const LONG_MONTHS: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let st = &m.st;
     let (y, month, d) = (st.wYear as i64, (st.wMonth as i64).clamp(1, 12), st.wDay as i64);
     let (hour, minute, second) = (st.wHour as i64, st.wMinute as i64, st.wSecond as i64);
@@ -1420,7 +1540,13 @@ fn strftime(format: &str, m: &Moment) -> String {
             'c' => format!("{} {} {d:>2} {hour:02}:{minute:02}:{second:02} {y}", &DAYS[wday as usize][..3], MONTHS[(month - 1) as usize]),
             'z' => zone_text(colon),
             // Windows knows its zones by long names, not by letters: the offset says the same
-            'Z' => if m.utc { "UTC".to_string() } else { zone_text(false) },
+            'Z' => {
+                if m.utc {
+                    "UTC".to_string()
+                } else {
+                    zone_text(false)
+                }
+            }
             'n' => "\r\n".to_string(),
             't' => "\t".to_string(),
             '%' => "%".to_string(),
@@ -1473,8 +1599,16 @@ pub fn when(text: &str, utc: bool) -> Option<u64> {
                 let (st, _) = local(now);
                 let months = st.wYear as i64 * 12 + st.wMonth as i64 - 1 + if unit.starts_with('y') { n * 12 } else { n };
                 let (y, m) = (months.div_euclid(12), months.rem_euclid(12) + 1);
-                let length = days_from_civil(if m == 12 { y + 1 } else { y }, if m == 12 { 1 } else { m + 1 }, 1) - days_from_civil(y, m, 1);
-                return Some(from_local(civil_secs(y, m, (st.wDay as i64).min(length), st.wHour as i64, st.wMinute as i64, st.wSecond as i64)));
+                let length =
+                    days_from_civil(if m == 12 { y + 1 } else { y }, if m == 12 { 1 } else { m + 1 }, 1) - days_from_civil(y, m, 1);
+                return Some(from_local(civil_secs(
+                    y,
+                    m,
+                    (st.wDay as i64).min(length),
+                    st.wHour as i64,
+                    st.wMinute as i64,
+                    st.wSecond as i64,
+                )));
             }
             _ => return None,
         };
@@ -1498,7 +1632,13 @@ pub fn when(text: &str, utc: bool) -> Option<u64> {
         [h, min, s] => (*h, *min, *s),
         _ => return None,
     };
-    if !(1..=12).contains(m) || !(1..=31).contains(d) || !(0..24).contains(&h) || !(0..60).contains(&min) || !(0..62).contains(&s) || *y < 1601 {
+    if !(1..=12).contains(m)
+        || !(1..=31).contains(d)
+        || !(0..24).contains(&h)
+        || !(0..60).contains(&min)
+        || !(0..62).contains(&s)
+        || *y < 1601
+    {
         return None;
     }
     let secs = civil_secs(*y, *m, *d, h, min, s);
@@ -1548,7 +1688,9 @@ pub fn date(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     match o.args.as_slice() {
         [] => {}
         [one] if one.text.starts_with('+') => format = one.text[1..].to_string(),
-        [one, ..] => return fail(cmd, &format!("invalid date '{}' (setting the clock is not done here: use the Windows DATE and TIME)", one.text)),
+        [one, ..] => {
+            return fail(cmd, &format!("invalid date '{}' (setting the clock is not done here: use the Windows DATE and TIME)", one.text))
+        }
     }
     Out::new().line(&strftime(&format, &moment(ft, utc)));
     0
@@ -1574,7 +1716,11 @@ pub fn watch(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let console = io::is_console(h);
     let mut mode = 0u32;
     // on its own screen, so that what was there before comes back afterwards
-    let own_screen = console && unsafe { GetConsoleMode(h, &mut mode) != 0 && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 || SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) };
+    let own_screen = console
+        && unsafe {
+            GetConsoleMode(h, &mut mode) != 0
+                && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 || SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+        };
     if own_screen {
         io::out("\x1b[?1049h");
     }
@@ -1637,7 +1783,8 @@ pub fn which(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             if get_env("NoDefaultCurrentDirectoryInExePath").is_none() {
                 folders.push(cwd());
             }
-            folders.extend(get_env("PATH").unwrap_or_default().split(';').map(|d| d.trim_matches('"').to_string()).filter(|d| !d.is_empty()));
+            folders
+                .extend(get_env("PATH").unwrap_or_default().split(';').map(|d| d.trim_matches('"').to_string()).filter(|d| !d.is_empty()));
             for folder in folders {
                 if let Some(p) = sh.find_program(&join(&folder, name)) {
                     if !programs.iter().any(|q| q.eq_ignore_ascii_case(&p)) {
@@ -1732,7 +1879,11 @@ pub fn alias(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             return fail(cmd, "usage: unalias name...");
         }
         for name in &words {
-            let names: Vec<String> = if name == "-a" { known().iter().filter_map(|e| e.split_once('=').map(|x| x.0.to_string())).collect() } else { vec![name.clone()] };
+            let names: Vec<String> = if name == "-a" {
+                known().iter().filter_map(|e| e.split_once('=').map(|x| x.0.to_string())).collect()
+            } else {
+                vec![name.clone()]
+            };
             for n in &names {
                 let there = known().iter().any(|e| e.split_once('=').is_some_and(|x| x.0.eq_ignore_ascii_case(n)));
                 if !there || unsafe { add(w(n).as_ptr(), null(), exe.as_ptr()) } == 0 {
@@ -1831,7 +1982,8 @@ pub fn sudo(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     // an administrator's shell of its own, in this folder, that stays open to show what the command said
     let here = cwd();
     let bridge = if sh.bridge { "/BRIDGE " } else { "" };
-    let params = if command.is_empty() { format!("{bridge}/k cd /d \"{here}\"") } else { format!("{bridge}/k cd /d \"{here}\" & {command}") };
+    let params =
+        if command.is_empty() { format!("{bridge}/k cd /d \"{here}\"") } else { format!("{bridge}/k cd /d \"{here}\" & {command}") };
     let (verb, file, wparams, dir) = (w("runas"), w(&sh.self_exe), w(&params), w(&here));
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -1845,7 +1997,10 @@ pub fn sudo(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     if unsafe { f(&mut info) } == 0 {
         let code = last_error();
         // 1223: the question Windows asked was answered with No
-        return fail(cmd, &if code == 1223 { "a password is required (the elevation prompt was declined)".to_string() } else { os_error(code) });
+        return fail(
+            cmd,
+            &if code == 1223 { "a password is required (the elevation prompt was declined)".to_string() } else { os_error(code) },
+        );
     }
     0
 }
@@ -1873,14 +2028,24 @@ pub fn apt(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         "update" => " source update".to_string(),
         "upgrade" | "full-upgrade" | "dist-upgrade" if packages.is_empty() => format!(" upgrade --all{agree}"),
         "upgrade" | "full-upgrade" | "dist-upgrade" => format!(" upgrade{packages}{agree}"),
-        other => return fail(cmd, &format!("'{other}' has no winget counterpart (install, remove, search, show, list, update and upgrade have)")),
+        other => {
+            return fail(
+                cmd,
+                &format!("'{other}' has no winget counterpart (install, remove, search, show, list, update and upgrade have)"),
+            )
+        }
     };
     io::errln(&format!("+ winget{mapped}"));
     sh.run_command("winget", &mapped)
 }
 
 pub fn wget(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["O", "output-document", "P", "directory-prefix", "U", "user-agent", "t", "tries", "T", "timeout", "header"], Numbers::Flags);
+    let o = options!(
+        cmd,
+        tail,
+        &["O", "output-document", "P", "directory-prefix", "U", "user-agent", "t", "tries", "T", "timeout", "header"],
+        Numbers::Flags
+    );
     if o.args.is_empty() {
         return fail(cmd, "missing URL");
     }
@@ -2000,14 +2165,20 @@ pub fn traceroute(sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
 pub fn editor(sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
     // the editor the user has named, as Unix programs look for it; Notepad otherwise
     let program = get_env("EDITOR").or_else(|| get_env("VISUAL")).filter(|e| !e.trim().is_empty()).unwrap_or_else(|| "notepad".to_string());
-    let files: String = operands(&split(tail).into_iter().filter(|a| a.quoted || !a.text.starts_with(['-', '+'])).collect::<Vec<_>>()).iter().map(|f| format!(" \"{f}\"")).collect();
+    let files: String = operands(&split(tail).into_iter().filter(|a| a.quoted || !a.text.starts_with(['-', '+'])).collect::<Vec<_>>())
+        .iter()
+        .map(|f| format!(" \"{f}\""))
+        .collect();
     sh.fs_touched = true;
     let (name, rest) = head_word(&program);
     sh.run_command(name, &format!("{rest}{files}"))
 }
 
 pub fn open(sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
-    let targets: Vec<String> = split(tail).into_iter().map(|a| if a.text.contains("://") || a.text.starts_with("mailto:") { a.text } else { to_windows(&a.text) }).collect();
+    let targets: Vec<String> = split(tail)
+        .into_iter()
+        .map(|a| if a.text.contains("://") || a.text.starts_with("mailto:") { a.text } else { to_windows(&a.text) })
+        .collect();
     if targets.is_empty() {
         return sh.run_command("start", " \"\" .");
     }

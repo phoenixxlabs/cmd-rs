@@ -329,7 +329,15 @@ fn collect(dir: &str, masks: &[String], o: &Opts) -> Vec<Entry> {
 /// Where a junction or symbolic link points: (reparse tag, target).
 pub fn reparse_target(path: &str) -> Option<(u32, String)> {
     unsafe {
-        let h = CreateFileW(w(path).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0);
+        let h = CreateFileW(
+            w(path).as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            0,
+        );
         if h == INVALID_HANDLE_VALUE {
             return None;
         }
@@ -491,7 +499,8 @@ fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String) {
 }
 
 fn wide_lines(entries: &[Entry], o: &Opts, out: &mut String) {
-    let names: Vec<String> = entries.iter().map(|e| if e.is_dir() { format!("[{}]", shown(&e.name, o)) } else { shown(&e.name, o) }).collect();
+    let names: Vec<String> =
+        entries.iter().map(|e| if e.is_dir() { format!("[{}]", shown(&e.name, o)) } else { shown(&e.name, o) }).collect();
     let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
     let col = longest + 3;
     let cols = (io::console_width() / col).max(1);
@@ -622,7 +631,22 @@ fn target(op: &str) -> (String, String) {
 const VALID: &str = "abcdlnopqrstwx4-?";
 
 pub fn dir(sh: &mut Shell, args: &str) -> i32 {
-    let mut o = Opts { bare: false, wide: false, by_column: false, lower: false, recurse: false, short: false, legacy: false, owner: false, streams: false, separators: true, page: false, filter: (0, HIDDEN), order: Vec::new(), time: 'w' };
+    let mut o = Opts {
+        bare: false,
+        wide: false,
+        by_column: false,
+        lower: false,
+        recurse: false,
+        short: false,
+        legacy: false,
+        owner: false,
+        streams: false,
+        separators: true,
+        page: false,
+        filter: (0, HIDDEN),
+        order: Vec::new(),
+        time: 'w',
+    };
     if let Some(defaults) = get_env("DIRCMD") {
         for s in &parse_args(sh, &defaults, VALID).switches {
             let _ = apply(&mut o, s);
@@ -710,7 +734,11 @@ pub fn dir(sh: &mut Shell, args: &str) -> i32 {
         out.put(&dirs_line(&total, dir, &o));
     }
     out.flush();
-    if out.failed { 255 } else { ret }
+    if out.failed {
+        255
+    } else {
+        ret
+    }
 }
 
 #[cfg(test)]
@@ -725,15 +753,41 @@ mod tests {
         crt_qsort(&mut v, &|a, b| a.1.cmp(&b.1));
         assert_eq!(v.iter().map(|x| x.0).collect::<Vec<_>>(), ["..", "sub", ".", "b file.txt", "t.bat", "a.txt"]);
         // dir /o-g over 24 entries: files first, then the two dot folders
-        let names = [".", "..", "aa", "bbbb", "cc", "dddddd", "e", "ff", "ggg", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t.bat", "t", "u"];
+        let names = [
+            ".", "..", "aa", "bbbb", "cc", "dddddd", "e", "ff", "ggg", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t.bat",
+            "t", "u",
+        ];
         let mut v: Vec<(&str, i32)> = names.iter().map(|n| (*n, if n.starts_with('.') { 1 } else { 0 })).collect();
         crt_qsort(&mut v, &|a, b| a.1.cmp(&b.1));
         let got: Vec<&str> = v.iter().map(|x| x.0).collect();
-        assert_eq!(got, ["k", "t", "aa", "bbbb", "cc", "dddddd", "e", "ff", "ggg", "h", "i", "j", "u", "l", "m", "n", "o", "p", "q", "r", "s", "t.bat", ".", ".."]);
+        assert_eq!(
+            got,
+            [
+                "k", "t", "aa", "bbbb", "cc", "dddddd", "e", "ff", "ggg", "h", "i", "j", "u", "l", "m", "n", "o", "p", "q", "r", "s",
+                "t.bat", ".", ".."
+            ]
+        );
         // dir /oe over the same folder: t.bat first, and aa and j change places
-        let mut v: Vec<(&str, i32)> = names.iter().map(|n| (*n, if n.starts_with('.') { 0 } else if *n == "t.bat" { 1 } else { 2 })).collect();
+        let mut v: Vec<(&str, i32)> = names
+            .iter()
+            .map(|n| {
+                (
+                    *n,
+                    if n.starts_with('.') {
+                        0
+                    } else if *n == "t.bat" {
+                        1
+                    } else {
+                        2
+                    },
+                )
+            })
+            .collect();
         crt_qsort(&mut v, &|a, b| a.1.cmp(&b.1));
         let got: Vec<&str> = v.iter().map(|x| x.0).filter(|n| !n.starts_with('.')).collect();
-        assert_eq!(got, ["t.bat", "bbbb", "cc", "dddddd", "e", "ff", "ggg", "h", "i", "aa", "k", "l", "m", "n", "o", "p", "q", "r", "s", "j", "t", "u"]);
+        assert_eq!(
+            got,
+            ["t.bat", "bbbb", "cc", "dddddd", "e", "ff", "ggg", "h", "i", "aa", "k", "l", "m", "n", "o", "p", "q", "r", "s", "j", "t", "u"]
+        );
     }
 }

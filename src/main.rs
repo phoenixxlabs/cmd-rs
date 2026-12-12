@@ -71,8 +71,7 @@ fn after_program<'a>(cmdline: &'a str, exe: &str) -> &'a str {
     // unquoted full path with spaces. Only consume an exact image-name prefix.
     if let Some(prefix) = t.get(..exe.len()) {
         let rest = &t[exe.len()..];
-        if !exe.is_empty() && (rest.is_empty() || rest.starts_with([' ', '\t']))
-            && prefix.replace('/', "\\").eq_ignore_ascii_case(exe) {
+        if !exe.is_empty() && (rest.is_empty() || rest.starts_with([' ', '\t'])) && prefix.replace('/', "\\").eq_ignore_ascii_case(exe) {
             return rest;
         }
     }
@@ -185,9 +184,7 @@ fn parse_switches(sh: &mut Shell, mut rest: &str) -> Start {
             (Some(arg), None) => arg.to_string_lossy().into_owned(),
             _ => tail.trim_start().to_string(),
         };
-        s.command = Some(get_env("npm_lifecycle_script")
-            .and_then(|script| npm_command(&text, &script))
-            .unwrap_or(text));
+        s.command = Some(get_env("npm_lifecycle_script").and_then(|script| npm_command(&text, &script)).unwrap_or(text));
         s.adapter = true;
         s.no_autorun = true;
         return s;
@@ -495,12 +492,19 @@ fn run() -> i32 {
     }
     // A window that is typed into reads the user's own start-up file, a line at a time, as if typed:
     // the place for aliases that are to outlive the window. /D leaves it out, like AutoRun.
-    sh.fancy = start.command.is_none() && !start.no_autorun && sh.bridge_mode >= 1 && get_env("CMDRS_PLAIN").is_none() && io::is_console(io::stdin()) && io::is_console(io::stdout());
+    sh.fancy = start.command.is_none()
+        && !start.no_autorun
+        && sh.bridge_mode >= 1
+        && get_env("CMDRS_PLAIN").is_none()
+        && io::is_console(io::stdin())
+        && io::is_console(io::stdout());
     if sh.fancy && dress::greets() {
         io::out(&dress::welcome_text());
     }
     if start.command.is_none() && !start.no_autorun && sh.bridge_mode >= 1 && io::is_console(io::stdin()) {
-        if let Some(text) = std::env::var_os("USERPROFILE").and_then(|home| std::fs::read(std::path::Path::new(&home).join(".cmdrsrc")).ok()) {
+        if let Some(text) =
+            std::env::var_os("USERPROFILE").and_then(|home| std::fs::read(std::path::Path::new(&home).join(".cmdrsrc")).ok())
+        {
             let was = sh.bridge;
             sh.bridge = true;
             for line in String::from_utf8_lossy(&text).lines() {

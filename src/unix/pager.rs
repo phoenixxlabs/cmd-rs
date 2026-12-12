@@ -44,7 +44,10 @@ impl Pager {
         if unsafe { GetConsoleScreenBufferInfo(io::stdout(), &mut info) } == 0 {
             return (80, 25);
         }
-        (((info.srWindow.right - info.srWindow.left + 1).max(20)) as usize, ((info.srWindow.bottom - info.srWindow.top + 1).max(3)) as usize)
+        (
+            ((info.srWindow.right - info.srWindow.left + 1).max(20)) as usize,
+            ((info.srWindow.bottom - info.srWindow.top + 1).max(3)) as usize,
+        )
     }
 
     /// Lay the lines out again for the window as it is now. True when the layout changed.
@@ -165,7 +168,10 @@ pub fn key(h: HANDLE) -> Option<(char, u16)> {
             // the window changed size
             return Some(('\0', 0));
         }
-        if rec.EventType == KEY_EVENT && rec.key.bKeyDown != 0 && !matches!(rec.key.wVirtualKeyCode, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91) {
+        if rec.EventType == KEY_EVENT
+            && rec.key.bKeyDown != 0
+            && !matches!(rec.key.wVirtualKeyCode, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91)
+        {
             return Some((char::from_u32(rec.key.uChar as u32).unwrap_or('\0'), rec.key.wVirtualKeyCode));
         }
     }
@@ -191,15 +197,29 @@ pub fn less(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     };
     // not a screen, or one that does not take escape sequences: just the text
     let mut old_out = 0u32;
-    if unsafe { GetConsoleMode(screen, &mut old_out) } == 0 || unsafe { SetConsoleMode(screen, old_out | ENABLE_VIRTUAL_TERMINAL_PROCESSING) } == 0 {
+    if unsafe { GetConsoleMode(screen, &mut old_out) } == 0
+        || unsafe { SetConsoleMode(screen, old_out | ENABLE_VIRTUAL_TERMINAL_PROCESSING) } == 0
+    {
         plain(&data);
         return r;
     }
     // the keys come from the console, even when the text came down a pipe
-    let keys = unsafe { CreateFileW(w("CONIN$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, 0) };
+    let keys = unsafe {
+        CreateFileW(w("CONIN$").as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, 0)
+    };
     let text = decode(&data);
     let lines: Vec<Vec<char>> = text.lines().map(display).collect();
-    let mut p = Pager { lines, rows: Vec::new(), top: 0, width: 0, height: 0, numbers: o.any(&["N", "LINE-NUMBERS"]), chop: o.any(&["S", "chop-long-lines"]), search: None, message: String::new() };
+    let mut p = Pager {
+        lines,
+        rows: Vec::new(),
+        top: 0,
+        width: 0,
+        height: 0,
+        numbers: o.any(&["N", "LINE-NUMBERS"]),
+        chop: o.any(&["S", "chop-long-lines"]),
+        search: None,
+        message: String::new(),
+    };
     p.layout();
     if keys == INVALID_HANDLE_VALUE || p.rows.len() <= p.page() {
         // it all fits: no need to page

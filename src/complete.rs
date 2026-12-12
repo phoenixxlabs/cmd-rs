@@ -130,7 +130,11 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
         if word.matches('%').count() % 2 == 1 {
             let p = word.rfind('%').unwrap_or(0);
             let prefix = &word[p + 1..];
-            let mut names: Vec<String> = env_entries(&env_block()).into_iter().map(|(k, _)| k).filter(|k| !k.starts_with('=') && starts_with_ci(k, prefix)).collect();
+            let mut names: Vec<String> = env_entries(&env_block())
+                .into_iter()
+                .map(|(k, _)| k)
+                .filter(|k| !k.starts_with('=') && starts_with_ci(k, prefix))
+                .collect();
             names.sort_by_key(|a| a.to_lowercase());
             if !names.is_empty() {
                 return (start, names.into_iter().map(|n| format!("{}%{n}%", &word[..p])).collect());
@@ -145,7 +149,8 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
     let (typed_dir, partial) = word.split_at(cut);
     let slash_style = bridge && !word.contains('\\') && (typed_dir.contains('/') || typed_dir.starts_with('~'));
     let look = if bridge { bridge::to_windows(typed_dir) } else { typed_dir.to_string() };
-    let render = |name: &str, is_dir: bool| quote(format!("{typed_dir}{name}{}", if slash_style && is_dir { "/" } else { "" }), slash_style, quoted);
+    let render =
+        |name: &str, is_dir: bool| quote(format!("{typed_dir}{name}{}", if slash_style && is_dir { "/" } else { "" }), slash_style, quoted);
 
     let mut entries: Vec<(String, bool)> = Vec::new();
     if let Ok(it) = Find::new(&format!("{look}{partial}*")) {
@@ -200,7 +205,10 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
         };
         if let Some(prefix) = prefix {
             for letter in 'a'..='z' {
-                if starts_with_ci(&letter.to_string(), partial) && bridge::drive_exists(letter) && (prefix != "/" || !is_dir(&format!("\\{letter}"))) {
+                if starts_with_ci(&letter.to_string(), partial)
+                    && bridge::drive_exists(letter)
+                    && (prefix != "/" || !is_dir(&format!("\\{letter}")))
+                {
                     out.push(format!("{prefix}{letter}/"));
                 }
             }
@@ -238,7 +246,15 @@ impl Completer {
 pub fn cells(s: &str) -> usize {
     s.chars()
         .map(|c| match c as u32 {
-            0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD => 2,
+            0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD => 2,
             0x300..=0x36F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
             _ => 1,
         })
@@ -286,7 +302,12 @@ pub fn read_command(sh: &Shell, comp: &mut Completer, keys: (u16, u16)) -> Input
     let mut buf = vec![0u16; 8192];
     let mut initial = 0usize;
     loop {
-        let mut ctl = CONSOLE_READCONSOLE_CONTROL { nLength: std::mem::size_of::<CONSOLE_READCONSOLE_CONTROL>() as u32, nInitialChars: initial as u32, dwCtrlWakeupMask: mask, dwControlKeyState: 0 };
+        let mut ctl = CONSOLE_READCONSOLE_CONTROL {
+            nLength: std::mem::size_of::<CONSOLE_READCONSOLE_CONTROL>() as u32,
+            nInitialChars: initial as u32,
+            dwCtrlWakeupMask: mask,
+            dwControlKeyState: 0,
+        };
         let mut n = 0u32;
         unsafe { SetLastError(0) };
         if unsafe { ReadConsoleW(hin, buf.as_mut_ptr(), buf.len() as u32, &mut n, &mut ctl) } == 0 {

@@ -268,7 +268,8 @@ pub fn short_path(p: &str) -> String {
 
 /// (drive, directory with trailing backslash, base name, extension)
 pub fn split_path(full: &str) -> (String, String, String, String) {
-    let (drive, rest) = if full.len() >= 2 && full.as_bytes()[1] == b':' { (full[..2].to_string(), &full[2..]) } else { (String::new(), full) };
+    let (drive, rest) =
+        if full.len() >= 2 && full.as_bytes()[1] == b':' { (full[..2].to_string(), &full[2..]) } else { (String::new(), full) };
     let (dir, file) = match rest.rfind('\\') {
         Some(i) => (rest[..=i].to_string(), &rest[i + 1..]),
         None => (String::new(), rest),
@@ -590,7 +591,9 @@ impl Shell {
             let mut end = full.len();
             while end > 0 && !exists(&full[..end]) {
                 let Some(i) = full[..end].trim_end_matches('\\').rfind('\\') else { break };
-                if i < 3 { break; }
+                if i < 3 {
+                    break;
+                }
                 end = i;
             }
             full = format!("{}{}", short_path(&full[..end]), &full[end..]);

@@ -75,7 +75,8 @@ impl Grep<'_> {
                 let mut at = 0;
                 while at <= text.len() {
                     let Some((a, b)) = re.span(&text, at) else { break };
-                    let inside = a == b || text[..a].chars().next_back().is_some_and(is_word) || text[b..].chars().next().is_some_and(is_word);
+                    let inside =
+                        a == b || text[..a].chars().next_back().is_some_and(is_word) || text[b..].chars().next().is_some_and(is_word);
                     if !inside {
                         return true;
                     }
@@ -274,7 +275,27 @@ impl Grep<'_> {
 }
 
 pub fn grep(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let valued = ["e", "f", "A", "B", "C", "m", "regexp", "file", "after-context", "before-context", "context", "max-count", "include", "exclude", "exclude-dir", "d", "D", "binary-files", "label"];
+    let valued = [
+        "e",
+        "f",
+        "A",
+        "B",
+        "C",
+        "m",
+        "regexp",
+        "file",
+        "after-context",
+        "before-context",
+        "context",
+        "max-count",
+        "include",
+        "exclude",
+        "exclude-dir",
+        "d",
+        "D",
+        "binary-files",
+        "label",
+    ];
     let o = options!(cmd, tail, &valued, Numbers::Flags);
     let fixed = cmd == "fgrep" || o.any(&["F", "fixed-strings"]);
     let extended = cmd == "egrep" || o.any(&["E", "P", "extended-regexp", "perl-regexp"]);
@@ -298,7 +319,8 @@ pub fn grep(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     }
     // each line of a pattern is a pattern of its own
     let texts: Vec<String> = texts.iter().flat_map(|t| t.split('\n').map(|s| s.trim_end_matches('\r').to_string())).collect();
-    let special: &[char] = if extended { &['\\', '[', '.', '*', '^', '$', '+', '?', '(', ')', '{', '|'] } else { &['\\', '[', '.', '*', '^', '$'] };
+    let special: &[char] =
+        if extended { &['\\', '[', '.', '*', '^', '$', '+', '?', '(', ')', '{', '|'] } else { &['\\', '[', '.', '*', '^', '$'] };
     let mut patterns = Vec::new();
     let mut plain = true;
     for t in &texts {
@@ -397,7 +419,13 @@ enum Addr2 {
 }
 
 enum Op {
-    Subst { re: Regex, rep: Vec<char>, global: bool, nth: usize, print: bool },
+    Subst {
+        re: Regex,
+        rep: Vec<char>,
+        global: bool,
+        nth: usize,
+        print: bool,
+    },
     Translate(Vec<char>, Vec<char>),
     Append(String),
     Insert(String),
@@ -708,7 +736,11 @@ impl Script {
             return Err("unmatched `{'".to_string());
         }
         for (at, name) in jumps {
-            let target = if name.is_empty() { None } else { Some(labels.iter().find(|(n, _)| *n == name).ok_or(format!("can't find label for jump to `{name}'"))?.1) };
+            let target = if name.is_empty() {
+                None
+            } else {
+                Some(labels.iter().find(|(n, _)| *n == name).ok_or(format!("can't find label for jump to `{name}'"))?.1)
+            };
             prog[at].op = match prog[at].op {
                 Op::Branch(_) => Op::Branch(target),
                 Op::BranchIf(_) => Op::BranchIf(target),

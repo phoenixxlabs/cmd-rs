@@ -275,7 +275,9 @@ pub fn tail(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             r = out.fail(cmd, &format!("error reading '{name}': Is a directory"));
             continue;
         }
-        let h = unsafe { CreateFileW(w(name).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, 0) };
+        let h = unsafe {
+            CreateFileW(w(name).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, 0)
+        };
         if h == INVALID_HANDLE_VALUE {
             r = out.fail(cmd, &format!("cannot open '{name}' for reading: {}", os_error(last_error())));
             continue;
@@ -333,7 +335,8 @@ pub fn tail(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 pub fn wc(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let o = options!(cmd, tail, &[], Numbers::Flags);
     // lines, words, characters, bytes, longest line
-    let mut show = [o.any(&["l", "lines"]), o.any(&["w", "words"]), o.any(&["m", "chars"]), o.any(&["c", "bytes"]), o.any(&["L", "max-line-length"])];
+    let mut show =
+        [o.any(&["l", "lines"]), o.any(&["w", "words"]), o.any(&["m", "chars"]), o.any(&["c", "bytes"]), o.any(&["L", "max-line-length"])];
     if !show.contains(&true) {
         show = [true, true, false, true, false];
     }
@@ -606,7 +609,10 @@ fn version_cmp(a: &[u8], b: &[u8]) -> Ordering {
 
 /// LC_ALL=C (or LC_COLLATE, or LANG) asks for plain byte order, as it does on Unix.
 fn c_locale() -> bool {
-    ["LC_ALL", "LC_COLLATE", "LANG"].iter().find_map(|n| get_env(n).filter(|v| !v.is_empty())).is_some_and(|v| v == "C" || v == "POSIX" || v.starts_with("C."))
+    ["LC_ALL", "LC_COLLATE", "LANG"]
+        .iter()
+        .find_map(|n| get_env(n).filter(|v| !v.is_empty()))
+        .is_some_and(|v| v == "C" || v == "POSIX" || v.starts_with("C."))
 }
 
 /// The order of the user's language, which is what SORT.EXE and a Unix sort in a UTF-8 locale both give:
@@ -631,7 +637,9 @@ fn collate(a: &[u8], b: &[u8], fold: bool) -> Ordering {
     let (mut ha, mut hb) = (Vec::new(), Vec::new());
     let (wa, wb) = (wide(a, &mut sa, &mut ha), wide(b, &mut sb, &mut hb));
     // 1: NORM_IGNORECASE. The answer is 1, 2 or 3 for less, equal and greater.
-    let r = unsafe { CompareStringEx(null(), u32::from(fold), wa.as_ptr(), wa.len() as i32, wb.as_ptr(), wb.len() as i32, null_mut(), null_mut(), 0) };
+    let r = unsafe {
+        CompareStringEx(null(), u32::from(fold), wa.as_ptr(), wa.len() as i32, wb.as_ptr(), wb.len() as i32, null_mut(), null_mut(), 0)
+    };
     match r {
         1 => Ordering::Less,
         3 => Ordering::Greater,
@@ -658,7 +666,19 @@ fn sort_key(text: &[u8], fold: bool, wide: &mut Vec<u16>, into: &mut Vec<u8>) {
     let mut room = wide.len() * 6 + 32;
     loop {
         into.resize(start + room, 0);
-        let n = unsafe { LCMapStringEx(null(), flags, wide.as_ptr(), wide.len() as i32, into[start..].as_mut_ptr(), room as i32, null_mut(), null_mut(), 0) };
+        let n = unsafe {
+            LCMapStringEx(
+                null(),
+                flags,
+                wide.as_ptr(),
+                wide.len() as i32,
+                into[start..].as_mut_ptr(),
+                room as i32,
+                null_mut(),
+                null_mut(),
+                0,
+            )
+        };
         if n > 0 {
             // without the zero that ends it
             into.truncate(start + n as usize - 1);
@@ -683,7 +703,13 @@ fn cmp_key(a: &[u8], b: &[u8], o: &KeyOpts) -> Ordering {
     } else if o.version {
         version_cmp(a, b)
     } else {
-        let trim = |s: &'_ [u8]| -> usize { if o.blanks { s.iter().position(|&c| !blank(c)).unwrap_or(s.len()) } else { 0 } };
+        let trim = |s: &'_ [u8]| -> usize {
+            if o.blanks {
+                s.iter().position(|&c| !blank(c)).unwrap_or(s.len())
+            } else {
+                0
+            }
+        };
         let (a, b) = (&a[trim(a)..], &b[trim(b)..]);
         if o.locale {
             collate(a, b, o.fold)
@@ -703,7 +729,15 @@ fn cmp_key(a: &[u8], b: &[u8], o: &KeyOpts) -> Ordering {
 pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let o = options!(cmd, tail, &["k", "t", "o", "key", "field-separator", "output", "S", "T", "parallel"], Numbers::Flags);
     let mut global = KeyOpts::default();
-    for (letter, long) in [("n", "numeric-sort"), ("g", "general-numeric-sort"), ("h", "human-numeric-sort"), ("V", "version-sort"), ("f", "ignore-case"), ("r", "reverse"), ("b", "ignore-leading-blanks")] {
+    for (letter, long) in [
+        ("n", "numeric-sort"),
+        ("g", "general-numeric-sort"),
+        ("h", "human-numeric-sort"),
+        ("V", "version-sort"),
+        ("f", "ignore-case"),
+        ("r", "reverse"),
+        ("b", "ignore-leading-blanks"),
+    ] {
         if o.any(&[letter, long]) {
             global.set(letter);
         }
@@ -796,7 +830,13 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 let ord = sort_keys[sa.0..sa.1].cmp(&sort_keys[sb.0..sb.1]);
                 // what the language holds equal is put in byte order, unless capitals were not to matter
                 let ord = if ord == Ordering::Equal && !o.fold {
-                    let trim = |s: &'_ [u8]| -> usize { if o.blanks { s.iter().position(|&c| !blank(c)).unwrap_or(s.len()) } else { 0 } };
+                    let trim = |s: &'_ [u8]| -> usize {
+                        if o.blanks {
+                            s.iter().position(|&c| !blank(c)).unwrap_or(s.len())
+                        } else {
+                            0
+                        }
+                    };
                     a.0[trim(a.0)..].cmp(&b.0[trim(b.0)..])
                 } else {
                     ord
@@ -872,7 +912,8 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 
 pub fn uniq(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let o = options!(cmd, tail, &["f", "s", "w", "skip-fields", "skip-chars", "check-chars"], Numbers::Flags);
-    let (count, dups, uniques, icase) = (o.any(&["c", "count"]), o.any(&["d", "repeated"]), o.any(&["u", "unique"]), o.any(&["i", "ignore-case"]));
+    let (count, dups, uniques, icase) =
+        (o.any(&["c", "count"]), o.any(&["d", "repeated"]), o.any(&["u", "unique"]), o.any(&["i", "ignore-case"]));
     let nums = (o.num(&["f", "skip-fields"]), o.num(&["s", "skip-chars"]), o.num(&["w", "check-chars"]));
     let (Ok(skip_fields), Ok(skip_chars), Ok(width)) = nums else {
         return fail(cmd, "invalid number");
@@ -947,7 +988,9 @@ fn ranges(list: &str) -> Option<Vec<(usize, usize)>> {
     let mut v = Vec::new();
     for part in list.split(',') {
         let (a, b) = match part.split_once('-') {
-            Some((a, b)) => (if a.is_empty() { 1 } else { a.trim().parse().ok()? }, if b.is_empty() { usize::MAX } else { b.trim().parse().ok()? }),
+            Some((a, b)) => {
+                (if a.is_empty() { 1 } else { a.trim().parse().ok()? }, if b.is_empty() { usize::MAX } else { b.trim().parse().ok()? })
+            }
             None => {
                 let n = part.trim().parse().ok()?;
                 (n, n)
@@ -1279,7 +1322,12 @@ pub fn tee(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 }
 
 pub fn nl(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["b", "w", "s", "v", "body-numbering", "number-width", "number-separator", "starting-line-number", "n", "i"], Numbers::Flags);
+    let o = options!(
+        cmd,
+        tail,
+        &["b", "w", "s", "v", "body-numbering", "number-width", "number-separator", "starting-line-number", "n", "i"],
+        Numbers::Flags
+    );
     let all = o.val(&["b", "body-numbering"]) == Some("a");
     let (Ok(width), Ok(start)) = (o.num(&["w", "number-width"]), o.num(&["v", "starting-line-number"])) else {
         return fail(cmd, "invalid number");
@@ -1679,10 +1727,11 @@ fn xargs_words(text: &str) -> Vec<String> {
 }
 
 pub fn xargs(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let (o, mut command) = match leading(cmd, tail, &["n", "I", "d", "L", "P", "s", "E", "max-args", "delimiter", "max-lines", "max-procs", "replace"]) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
+    let (o, mut command) =
+        match leading(cmd, tail, &["n", "I", "d", "L", "P", "s", "E", "max-args", "delimiter", "max-lines", "max-procs", "replace"]) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
     let data = match text_of("-") {
         Ok(d) => d,
         Err(e) => return fail(cmd, &e),
@@ -1884,7 +1933,8 @@ pub fn xxd(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 }
                 out.line(&format!("{at:08x}  {hexes} |{}|", ascii(row)));
             } else {
-                let words: Vec<String> = row.chunks(2).map(|p| format!("{:04x}", p[0] as u16 | (*p.get(1).unwrap_or(&0) as u16) << 8)).collect();
+                let words: Vec<String> =
+                    row.chunks(2).map(|p| format!("{:04x}", p[0] as u16 | (*p.get(1).unwrap_or(&0) as u16) << 8)).collect();
                 out.line(&format!("{at:07x} {}", words.join(" ")));
             }
             if out.stop() {
@@ -1929,14 +1979,27 @@ fn checksum(algorithm: &str, name: &str) -> Result<String, String> {
     type Destroy = unsafe extern "system" fn(HANDLE) -> i32;
     type Close = unsafe extern "system" fn(HANDLE, u32) -> i32;
     let f = |n: &[u8]| lazy_fn("bcrypt.dll", n);
-    let ptrs = [f(b"BCryptOpenAlgorithmProvider\0"), f(b"BCryptCreateHash\0"), f(b"BCryptHashData\0"), f(b"BCryptFinishHash\0"), f(b"BCryptDestroyHash\0"), f(b"BCryptCloseAlgorithmProvider\0")];
+    let ptrs = [
+        f(b"BCryptOpenAlgorithmProvider\0"),
+        f(b"BCryptCreateHash\0"),
+        f(b"BCryptHashData\0"),
+        f(b"BCryptFinishHash\0"),
+        f(b"BCryptDestroyHash\0"),
+        f(b"BCryptCloseAlgorithmProvider\0"),
+    ];
     if ptrs.iter().any(|p| p.is_null()) {
         return Err("the Windows crypto library is not available".to_string());
     }
     let mut src = Source::open(name, false)?;
     unsafe {
-        let (open, create, feed, finish, destroy, close): (Open, Create, Data, Finish, Destroy, Close) =
-            (std::mem::transmute(ptrs[0]), std::mem::transmute(ptrs[1]), std::mem::transmute(ptrs[2]), std::mem::transmute(ptrs[3]), std::mem::transmute(ptrs[4]), std::mem::transmute(ptrs[5]));
+        let (open, create, feed, finish, destroy, close): (Open, Create, Data, Finish, Destroy, Close) = (
+            std::mem::transmute(ptrs[0]),
+            std::mem::transmute(ptrs[1]),
+            std::mem::transmute(ptrs[2]),
+            std::mem::transmute(ptrs[3]),
+            std::mem::transmute(ptrs[4]),
+            std::mem::transmute(ptrs[5]),
+        );
         let (mut alg, mut hash) = (0isize, 0isize);
         if open(&mut alg, w(algorithm).as_ptr(), null(), 0) != 0 {
             return Err(format!("{algorithm} is not available"));

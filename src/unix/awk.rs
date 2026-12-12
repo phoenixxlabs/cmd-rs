@@ -23,14 +23,17 @@ enum Tok {
     Eof,
 }
 
-const KEYWORDS: [&str; 19] = ["BEGIN", "END", "function", "if", "else", "while", "for", "do", "break", "continue", "next", "nextfile", "exit", "return", "delete", "in", "getline", "print", "printf"];
+const KEYWORDS: [&str; 19] = [
+    "BEGIN", "END", "function", "if", "else", "while", "for", "do", "break", "continue", "next", "nextfile", "exit", "return", "delete",
+    "in", "getline", "print", "printf",
+];
 pub const BUILTINS: [&str; 26] = [
-    "length", "substr", "index", "split", "sub", "gsub", "match", "sprintf", "tolower", "toupper", "int", "sqrt", "exp", "log", "sin", "cos", "atan2", "rand", "srand", "system", "close", "fflush",
-    "gensub", "systime", "strftime", "mktime",
+    "length", "substr", "index", "split", "sub", "gsub", "match", "sprintf", "tolower", "toupper", "int", "sqrt", "exp", "log", "sin",
+    "cos", "atan2", "rand", "srand", "system", "close", "fflush", "gensub", "systime", "strftime", "mktime",
 ];
 const PUNCT: [&str; 41] = [
-    "**=", "**", "+=", "-=", "*=", "/=", "%=", "^=", "==", "<=", ">=", "!=", "!~", "++", "--", "&&", "||", ">>", "{", "}", "(", ")", "[", "]", ";", ",", "+", "-", "*", "/", "%", "^", "!", ">", "<", "|", "?", ":", "~",
-    "$", "=",
+    "**=", "**", "+=", "-=", "*=", "/=", "%=", "^=", "==", "<=", ">=", "!=", "!~", "++", "--", "&&", "||", ">>", "{", "}", "(", ")", "[",
+    "]", ";", ",", "+", "-", "*", "/", "%", "^", "!", ">", "<", "|", "?", ":", "~", "$", "=",
 ];
 
 /// The escapes of a string: `\n`, `\t`, `\"`, `\/`, `\033`, `\x1b`.
@@ -187,7 +190,11 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     out.push(Tok::Name(word));
                 }
             }
-            '/' if !matches!(out.last(), Some(Tok::Num(_) | Tok::Str(_) | Tok::Ere(_) | Tok::Name(_) | Tok::Builtin(_) | Tok::P(")" | "]" | "++" | "--"))) => {
+            '/' if !matches!(
+                out.last(),
+                Some(Tok::Num(_) | Tok::Str(_) | Tok::Ere(_) | Tok::Name(_) | Tok::Builtin(_) | Tok::P(")" | "]" | "++" | "--"))
+            ) =>
+            {
                 // a regular expression: to the next slash that is not escaped and not inside brackets
                 i += 1;
                 let mut s = String::new();
@@ -362,7 +369,8 @@ pub struct Program {
 }
 
 /// The variables awk itself keeps, in the places the interpreter knows them by.
-pub const SPECIAL: [&str; 16] = ["NR", "NF", "FNR", "FS", "OFS", "ORS", "RS", "FILENAME", "SUBSEP", "RSTART", "RLENGTH", "CONVFMT", "OFMT", "ENVIRON", "ARGC", "ARGV"];
+pub const SPECIAL: [&str; 16] =
+    ["NR", "NF", "FNR", "FS", "OFS", "ORS", "RS", "FILENAME", "SUBSEP", "RSTART", "RLENGTH", "CONVFMT", "OFMT", "ENVIRON", "ARGC", "ARGV"];
 pub const NR: usize = 0;
 pub const NF: usize = 1;
 pub const FNR: usize = 2;
@@ -592,7 +600,10 @@ impl Parser {
     fn concat(&mut self) -> Res<Expr> {
         let mut left = self.additive()?;
         // two values side by side are joined
-        while matches!(self.peek(), Tok::Num(_) | Tok::Str(_) | Tok::Name(_) | Tok::Func(_) | Tok::Builtin(_) | Tok::P("$" | "(" | "!" | "-" | "+" | "++" | "--")) {
+        while matches!(
+            self.peek(),
+            Tok::Num(_) | Tok::Str(_) | Tok::Name(_) | Tok::Func(_) | Tok::Builtin(_) | Tok::P("$" | "(" | "!" | "-" | "+" | "++" | "--")
+        ) {
             // ...unless the sign is plainly an operator between them
             if matches!(self.peek(), Tok::P("!" | "-" | "+")) {
                 break;
@@ -1072,7 +1083,16 @@ impl Parser {
 }
 
 pub fn parse(src: &str) -> Result<Program, String> {
-    let mut p = Parser { t: lex(src)?, i: 0, globals: Vec::new(), index: HashMap::new(), functions: Vec::new(), scope: None, handed: Vec::new(), no_gt: false };
+    let mut p = Parser {
+        t: lex(src)?,
+        i: 0,
+        globals: Vec::new(),
+        index: HashMap::new(),
+        functions: Vec::new(),
+        scope: None,
+        handed: Vec::new(),
+        no_gt: false,
+    };
     for name in SPECIAL {
         p.global(name);
     }

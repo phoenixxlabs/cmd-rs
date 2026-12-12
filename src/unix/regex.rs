@@ -192,7 +192,16 @@ struct Dfa {
 
 impl Dfa {
     fn new(unanchored: bool, insts: usize) -> Dfa {
-        Dfa { unanchored, states: Vec::new(), index: HashMap::new(), inits: [UNKNOWN; 4], mark: vec![0; insts + 1], gen: 0, stack: Vec::new(), scratch: Vec::new() }
+        Dfa {
+            unanchored,
+            states: Vec::new(),
+            index: HashMap::new(),
+            inits: [UNKNOWN; 4],
+            mark: vec![0; insts + 1],
+            gen: 0,
+            stack: Vec::new(),
+            scratch: Vec::new(),
+        }
     }
 
     fn fresh(&mut self) {
@@ -326,7 +335,15 @@ impl Dfa {
 
     /// Feed characters from state `st`. `hit` is told each place a match ends, and says whether that is
     /// enough. `whole`: the run is one attempt from a fixed start, and is over when nothing can follow.
-    fn drive(&mut self, p: &Prog, mut st: u32, text: impl Iterator<Item = (usize, char)>, end: usize, whole: bool, hit: &mut dyn FnMut(usize) -> bool) {
+    fn drive(
+        &mut self,
+        p: &Prog,
+        mut st: u32,
+        text: impl Iterator<Item = (usize, char)>,
+        end: usize,
+        whole: bool,
+        hit: &mut dyn FnMut(usize) -> bool,
+    ) {
         for (pos, c) in text {
             let from = &self.states[st as usize];
             let known = if (c as u32) < 128 { from.next[c as usize] } else { from.wide.iter().find(|w| w.0 == c).map_or(UNKNOWN, |w| w.1) };
@@ -632,7 +649,9 @@ impl Parser {
             }
             first = false;
             if c == '[' && self.peek() == Some(':') {
-                if let Some(end) = (self.i..self.c.len().saturating_sub(1)).find(|&k| self.c[k] == ':' && self.c[k + 1] == ']' && k > self.i) {
+                if let Some(end) =
+                    (self.i..self.c.len().saturating_sub(1)).find(|&k| self.c[k] == ':' && self.c[k + 1] == ']' && k > self.i)
+                {
                     let name: String = self.c[self.i + 1..end].iter().collect();
                     if named_class(&name, &mut ranges) {
                         self.i = end + 2;
@@ -787,7 +806,11 @@ impl Matcher<'_> {
         if !greedy && count >= min && k(i, caps) {
             return true;
         }
-        if count < max && self.step(inner, i, caps, &mut |j, caps| (j > i || count < min) && self.repeat(inner, min, max, greedy, j, count + 1, caps, &mut *k)) {
+        if count < max
+            && self.step(inner, i, caps, &mut |j, caps| {
+                (j > i || count < min) && self.repeat(inner, min, max, greedy, j, count + 1, caps, &mut *k)
+            })
+        {
             return true;
         }
         greedy && count >= min && k(i, caps)

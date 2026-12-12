@@ -18,7 +18,9 @@ pub fn cmp(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         (Ok(a), Ok(b)) => (a, b),
         (Err(code), _) | (_, Err(code)) => return code,
     };
-    let number = |names: &[&str]| -> Result<Option<usize>, i32> { o.val(names).map(|v| super::size(v).map(|n| n as usize).ok_or_else(|| fail(cmd, &format!("invalid number '{v}'")) + 1)).transpose() };
+    let number = |names: &[&str]| -> Result<Option<usize>, i32> {
+        o.val(names).map(|v| super::size(v).map(|n| n as usize).ok_or_else(|| fail(cmd, &format!("invalid number '{v}'")) + 1)).transpose()
+    };
     match number(&["i", "ignore-initial"]) {
         Ok(Some(skip)) => {
             a.drain(..skip.min(a.len()));

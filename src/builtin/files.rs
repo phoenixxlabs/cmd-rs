@@ -1,7 +1,7 @@
 //! TYPE, COPY, MOVE, DEL, REN, MD, RD, MKLINK.
 
-use super::{check_switches, parse_args, split_dir};
 use super::question::{Answer, Question};
+use super::{check_switches, parse_args, split_dir};
 use crate::expand::strip_quotes;
 use crate::io::{self, errln, out, outln};
 use crate::parse::is_delim;
@@ -89,7 +89,9 @@ fn utf8_incomplete(b: &[u8]) -> usize {
 /// cmd; into a file or pipe every byte goes through. Unlike cmd, a multi-byte character that straddles two
 /// blocks is not broken. With `header` the name is announced on stderr once the file is open.
 fn type_file(sh: &Shell, path: &str, header: bool) -> Result<(), u32> {
-    let h = unsafe { CreateFileW(w(path).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, 0) };
+    let h = unsafe {
+        CreateFileW(w(path).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, 0)
+    };
     if h == INVALID_HANDLE_VALUE {
         return Err(last_error());
     }
@@ -529,8 +531,9 @@ pub fn mv(sh: &mut Shell, args: &str) -> i32 {
     // switches before resolving either operand or touching a file.
     let valid = match a.switches.as_slice() {
         [] => true,
-        [flag] if matches!(flag.as_str(), "y" | "-y") => args.trim_start_matches(is_delim)
-            .split(is_delim).next().is_some_and(|s| s.eq_ignore_ascii_case(&format!("/{flag}"))),
+        [flag] if matches!(flag.as_str(), "y" | "-y") => {
+            args.trim_start_matches(is_delim).split(is_delim).next().is_some_and(|s| s.eq_ignore_ascii_case(&format!("/{flag}")))
+        }
         _ => false,
     };
     if !valid || a.operands.is_empty() || a.operands.len() > 2 {
@@ -577,7 +580,8 @@ pub fn mv(sh: &mut Shell, args: &str) -> i32 {
     sh.fs_touched = true;
     for s in &sources {
         let is_directory = is_dir(s);
-        let target = if into_dir && !(is_directory && same_file(s, &dst)) { join(&dst, file_name(s.trim_end_matches('\\'))) } else { dst.clone() };
+        let target =
+            if into_dir && !(is_directory && same_file(s, &dst)) { join(&dst, file_name(s.trim_end_matches('\\'))) } else { dst.clone() };
         if is_file(&target) && !same_file(s, &target) && ask {
             match Question::Overwrite.ask(&full_path(&target)) {
                 Answer::No => continue,
@@ -780,7 +784,15 @@ fn append_to(path: &str, data: &[u8]) -> Result<(), u32> {
 
 fn now_stamp(path: &str) -> Result<(), u32> {
     unsafe {
-        let h = CreateFileW(w(path).as_ptr(), 0x100, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+        let h = CreateFileW(
+            w(path).as_ptr(),
+            0x100,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+        );
         if h == INVALID_HANDLE_VALUE {
             return Err(last_error());
         }
@@ -797,7 +809,17 @@ fn now_stamp(path: &str) -> Result<(), u32> {
 }
 
 /// /Z shows how far the copy has got.
-unsafe extern "system" fn copy_progress(total: i64, done: i64, _: i64, _: i64, _: u32, _: u32, _: HANDLE, _: HANDLE, _: *const core::ffi::c_void) -> u32 {
+unsafe extern "system" fn copy_progress(
+    total: i64,
+    done: i64,
+    _: i64,
+    _: i64,
+    _: u32,
+    _: u32,
+    _: HANDLE,
+    _: HANDLE,
+    _: *const core::ffi::c_void,
+) -> u32 {
     let percent = if total > 0 { done * 100 / total } else { 100 };
     out(&format!("\r{percent:3}% copied "));
     0
@@ -812,8 +834,10 @@ fn copy_excluded(name: &str) -> bool {
 fn copy_matches(pattern: &str) -> Vec<String> {
     let (dir, _) = split_dir(pattern);
     let Ok(entries) = Find::new(pattern) else { return Vec::new() };
-    entries.filter(|e| !e.is_dir() && e.attr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0)
-        .map(|e| format!("{dir}{}", e.name)).collect()
+    entries
+        .filter(|e| !e.is_dir() && e.attr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0)
+        .map(|e| format!("{dir}{}", e.name))
+        .collect()
 }
 
 fn copy_file(from: &str, to: &str, restartable: bool) -> Result<(), u32> {
@@ -1035,7 +1059,15 @@ fn make_junction(link: &str, target: &str) -> Result<(), u32> {
         if CreateDirectoryW(w(link).as_ptr(), null()) == 0 {
             return Err(last_error());
         }
-        let h = CreateFileW(w(link).as_ptr(), GENERIC_WRITE, 0, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0);
+        let h = CreateFileW(
+            w(link).as_ptr(),
+            GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            0,
+        );
         if h == INVALID_HANDLE_VALUE {
             let code = last_error();
             RemoveDirectoryW(w(link).as_ptr());
@@ -1086,13 +1118,19 @@ pub fn mklink(sh: &mut Shell, args: &str) -> i32 {
     let (link, target) = (strip_quotes(&a.operands[0]), strip_quotes(&a.operands[1]));
     sh.fs_touched = true;
     let (kind, r) = if a.has("h") {
-        ("Hardlink", if unsafe { CreateHardLinkW(w(&link).as_ptr(), w(&target).as_ptr(), null_mut()) } == 0 { Err(last_error()) } else { Ok(()) })
+        (
+            "Hardlink",
+            if unsafe { CreateHardLinkW(w(&link).as_ptr(), w(&target).as_ptr(), null_mut()) } == 0 { Err(last_error()) } else { Ok(()) },
+        )
     } else if a.has("j") {
         ("Junction", make_junction(&link, &target))
     } else {
         // 2 = allowed without elevation when Developer Mode is on
         let flags = if a.has("d") { 1 } else { 0 } | 2;
-        ("symbolic link", if unsafe { CreateSymbolicLinkW(w(&link).as_ptr(), w(&target).as_ptr(), flags) } == 0 { Err(last_error()) } else { Ok(()) })
+        (
+            "symbolic link",
+            if unsafe { CreateSymbolicLinkW(w(&link).as_ptr(), w(&target).as_ptr(), flags) } == 0 { Err(last_error()) } else { Ok(()) },
+        )
     };
     match r {
         Ok(()) => {

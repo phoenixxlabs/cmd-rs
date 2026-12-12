@@ -37,17 +37,11 @@ impl Prompt {
         if keys.len() != expected
             || template.trim().is_empty()
             || (!path.is_empty() && !template.contains("%1"))
-            || keys
-                .iter()
-                .enumerate()
-                .any(|(i, &k)| !k.is_alphabetic() || keys[..i].iter().any(|&other| same(k, other)))
+            || keys.iter().enumerate().any(|(i, &k)| !k.is_alphabetic() || keys[..i].iter().any(|&other| same(k, other)))
         {
             return None;
         }
-        Some(Self {
-            text: template.replace("%1", path),
-            keys,
-        })
+        Some(Self { text: template.replace("%1", path), keys })
     }
 
     pub fn parse(&self, line: &str) -> Option<Answer> {
@@ -69,20 +63,13 @@ impl Question {
             Self::Overwrite => (0x400023d3, "Overwrite %1? (Yes/No/All): "),
             Self::Terminate => (0x237b, "Terminate batch job (Y/N)? "),
         };
-        let (keys, english) = if matches!(self, Self::Overwrite) {
-            (0x400023d4, "NYA")
-        } else {
-            (0x2328, "NY")
-        };
+        let (keys, english) = if matches!(self, Self::Overwrite) { (0x400023d4, "NYA") } else { (0x2328, "NY") };
         if let Some(pair) = help::resources(&[id, keys]) {
             if let Some(prompt) = Prompt::new(&pair[0], path, &pair[1], english.len()) {
                 return prompt;
             }
         }
-        Prompt {
-            text: fallback.replace("%1", path),
-            keys: english.chars().collect(),
-        }
+        Prompt { text: fallback.replace("%1", path), keys: english.chars().collect() }
     }
 
     pub fn ask(&self, path: &str) -> Answer {
