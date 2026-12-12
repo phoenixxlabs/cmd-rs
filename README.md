@@ -1,0 +1,90 @@
+<p align="center">
+  <a href="https://phoenixxlabs.com"><img src="docs/images/phoenixxlabs.png" width="76" height="76" alt="PhoenixxLabs"></a>
+</p>
+
+<h1 align="center">cmd-rs</h1>
+
+<p align="center">
+  A Windows command shell for batch files and everyday terminal work, written in Rust.
+</p>
+
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#licensing">Licensing</a> ·
+  <a href="docs/GUIDE.md">User guide</a> ·
+  <a href="CHANGELOG.md">What’s new</a>
+</p>
+
+Run an existing batch file, search a log with grep, then pass its matches to
+a Windows program in the same terminal. **cmd-rs** understands CMD syntax and
+includes tools such as grep, awk, sed and ls. You can use it alongside Windows CMD.
+
+## Licensing
+
+**Free for personal and other non-commercial use. Paid work requires a commercial licence.**
+
+I run licensing on trust. There’s one download. The shell never asks for a key or checks whether you’ve paid.
+
+| How you use it | What you need |
+| --- | --- |
+| Personal scripts, study or a hobby project | Free under [PolyForm Noncommercial 1.0.0](LICENSE) |
+| Use by a school, charity or another [qualifying organisation](COMMERCIAL-LICENSE.md#free-use) | Free under the same licence |
+| Paid work, including freelance work on your own computer | [Commercial licence](https://phoenixxlabs.com/pricing) |
+| A computer owned, leased or managed by a for-profit business | Commercial licence, even for occasional use |
+| Evaluating it for your organisation | Up to **3 devices for 30 days** without buying a licence |
+| Bundling it commercially with a product, image or service | [Separate written agreement](COMMERCIAL-LICENSE.md#redistribution) |
+
+One licence covers cmd-rs and every other program I publish under these terms.
+Device licences are a one-off purchase. Site licences renew yearly.
+
+[Compare prices](https://phoenixxlabs.com/pricing) · [Read the licensing guide](COMMERCIAL-LICENSE.md) · [Commercial terms](https://phoenixxlabs.com/terms)
+
+## Get started
+
+Download the [latest release](https://github.com/phoenixxlabs/cmd-rs/releases/latest).
+Choose `cmd-rs-x64.exe` for 64-bit Windows or `cmd-rs-x86.exe` for 32-bit Windows.
+Save it in a folder you can write to and open it. You can rename it to `cmd-rs.exe`.
+
+To build from source on Windows, install Rust with the MSVC toolchain and the
+Visual Studio C++ build tools. Run these commands in PowerShell from the checkout.
+
+```powershell
+cargo build --locked --release
+.\target\release\cmd-rs.exe
+```
+
+Run `install.cmd` to copy that build to `%LOCALAPPDATA%\Programs\cmd-rs\cmd-rs.exe`.
+The installer leaves Windows CMD, your PATH and the system ComSpec setting alone.
+
+## Try it
+
+```bat
+for %f in (*.rs) do @echo %f
+dir /b src | grep shell
+man grep
+update self --check
+```
+
+Press **Ctrl+R** to search history, **Right** to accept a suggestion, or **Tab**
+to complete a path. Use `cmd-rs.exe /d /c build.cmd` to run a batch file and exit.
+
+## Updates
+
+Run **`update self`** to install the latest stable cmd-rs release. Open a new
+shell for the new version. Your current shell keeps running. A copy of the old
+executable stays beside the new one for [recovery](docs/GUIDE.md#recover-a-previous-version).
+
+Private releases require repository access and a signed-in GitHub CLI.
+Running `update` alone checks Windows, applications and games without installing anything.
+
+## Compatibility
+
+The project is tested against Microsoft CMD on Windows 11, including x86 and x64
+processes. A 32-bit process on Windows 11 doesn't establish compatibility with an
+older 32-bit Windows installation. Keep Windows CMD available for servicing and
+for applications that use its absolute path.
+
+[Using a private shell session](docs/GUIDE.md#private-sessions) · [Reporting a difference](docs/GUIDE.md#reporting-a-difference)
+
+Copyright © 2026 Phoenixx. This project is source-available under
+[PolyForm Noncommercial](LICENSE) and a separate [commercial licence](COMMERCIAL-LICENSE.md).

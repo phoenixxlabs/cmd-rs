@@ -1,0 +1,25 @@
+[package]
+name = "cmd-rs"
+version = "0.2.0"
+license-file = "LICENSE"
+repository = "https://github.com/phoenixxlabs/cmd-rs"
+edition = "2021"
+description = "A from-scratch Rust command interpreter that behaves like cmd.exe, uses far less memory, and bridges Linux habits."
+publish = false
+
+[[bin]]
+name = "cmd-rs"
+path = "src/main.rs"
+
+# No dependencies: the Windows API is declared by hand in src/win.rs.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+[profile.dev]
+panic = "abort"

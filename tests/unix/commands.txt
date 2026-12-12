@@ -1,0 +1,343 @@
+# grep
+grep apple words.txt
+grep -n apple words.txt
+grep -i -c banana words.txt
+grep -v -n a words.txt
+grep -w apple words.txt
+grep -x apple words.txt
+grep -o an words.txt
+grep -E "an+a" words.txt
+[ps] grep -rn apple sub
+[p] grep -l apple words.txt sub/a.txt nums.txt
+grep -L apple words.txt nums.txt
+grep -c apple words.txt nums.txt
+grep -A1 -B1 cherry words.txt
+grep -C1 -n fig words.txt
+grep -A1 apple words.txt
+grep -m 2 apple words.txt
+grep -e fig -e date words.txt
+grep -F a.b words.txt
+grep zzz words.txt
+[e] grep apple nosuch.txt
+grep -q apple words.txt
+[p] grep -h apple words.txt sub/a.txt
+grep -H fig words.txt
+grep "^a" words.txt
+grep "e$" words.txt
+grep -E "^(apple|fig)$" words.txt
+grep -i "[bc]" words.txt
+grep two crlf.txt
+grep -n last nonl.txt
+grep -c "" empty.txt
+grep -in "CHERRY" words.txt
+grep -E "p{2}" words.txt
+grep "a.*e" words.txt
+grep -o -i "an" words.txt
+grep -c é utf8.txt
+grep -n "ï" utf8.txt
+grep -vc apple words.txt
+grep -E "(an){2}" words.txt
+grep -on "p\+" words.txt
+grep -w "pie\|tart" words.txt
+[p] grep -r --include="*.txt" -l apple .
+[ps] grep -rc apple sub
+grep -s apple nosuch.txt words.txt
+grep -3 fig words.txt
+grep -x -v -e apple -e fig words.txt
+# sed
+sed s/apple/APPLE/ words.txt
+sed -n 2,4p words.txt
+sed 3d words.txt
+sed -n $p words.txt  ==>  sed -n '$p' words.txt
+sed -E "s/(a)(p+)/\2\1/g" words.txt
+sed "s/a/X/2" words.txt
+sed -n "/cherry/,/fig/p" words.txt
+sed "/apple/d" words.txt
+sed -n "/apple/=" words.txt
+sed y/abc/xyz/ words.txt
+sed -e s/a/1/ -e s/e/2/ words.txt
+sed 2q words.txt
+sed "s/[aeiou]//g" words.txt
+sed -n "2{p;p}" words.txt
+sed "1!G;h;$!d" words.txt  ==>  sed '1!G;h;$!d' words.txt
+sed "s/apple/&-&/" words.txt
+sed "s/^/> /" words.txt
+sed "s/$/!/" words.txt  ==>  sed 's/$/!/' words.txt
+sed -n "$=" words.txt  ==>  sed -n '$=' words.txt
+sed "s/a/b/;ta;s/$/ no-a/;:a" words.txt  ==>  sed 's/a/b/;ta;s/$/ no-a/;:a' words.txt
+sed "2,4!d" words.txt
+sed "1~3d" words.txt
+sed -n "2,+2p" words.txt
+sed "s/A/x/gI" words.txt
+sed "$d" words.txt  ==>  sed '$d' words.txt
+sed -n "/fig/{n;p}" words.txt
+sed "N;s/\n/+/" words.txt
+sed "s/p/[&]/3" words.txt
+sed "/^$/d" tabs.txt
+sed -n "l" tabs.txt
+sed "2a added" a.txt
+sed "2i added" a.txt
+sed "2c changed" a.txt
+sed -s -n "1p" a.txt b.txt
+sed "s,/,-,g;s/e/E/" words.txt
+sed -n "3,${p}" a.txt  ==>  sed -n '3,${p}' a.txt
+sed "s/x*/-/g" dups.txt
+sed "s/\(a\)\(p\)/\2\1/" words.txt
+sed = dups.txt
+sed "s/one/1/" nonl.txt a.txt
+sed -n "$p" nonl.txt  ==>  sed -n '$p' nonl.txt
+# sort / uniq
+sort -r words.txt
+sort -n nums.txt
+sort -rn nums.txt
+sort -u words.txt
+sort -f words.txt
+sort -g nums.txt
+sort -t, -k2,2n -k1,1 data.csv
+sort -t, -k3 data.csv
+sort -k2 words.txt
+[o] sort -c words.txt
+sort -V vers.txt
+sort -h sizes.txt
+sort -u -f dups.txt
+sort -s -t, -k2,2 data.csv
+sort -r -u dups.txt
+sort -t, -k2,2nr data.csv
+sort -b -k1.2 words.txt
+sort -n words.txt nums.txt
+sort -o out.txt -r words.txt & type out.txt  ==>  sort -o out.txt -r words.txt ; cat out.txt
+uniq dups.txt
+uniq -c dups.txt
+uniq -d dups.txt
+uniq -u dups.txt
+uniq -i dups.txt
+uniq -ic dups.txt
+uniq -s 1 words.txt
+uniq -w 1 dups.txt
+cat dups.txt | sort -u | uniq -c
+# wc
+wc words.txt
+wc -l words.txt nums.txt
+wc -w words.txt
+wc -c words.txt
+wc -L words.txt
+cat words.txt | wc -l
+cat words.txt | wc
+# characters, not bytes: GNU needs a UTF-8 locale to count them
+wc -m utf8.txt  ==>  LC_ALL=C.UTF-8 wc -m utf8.txt
+wc nonl.txt empty.txt
+wc -lc crlf.txt
+# head / tail
+head -3 words.txt
+head -n 3 words.txt
+head -n -3 words.txt
+head -c 10 words.txt
+tail -3 words.txt
+tail -n +9 words.txt
+tail -c 12 words.txt
+head -2 words.txt nums.txt
+tail -n 2 words.txt nums.txt
+head -q -n1 words.txt nums.txt
+tail -1 nonl.txt
+head -n 100 a.txt
+tail -n 100 a.txt
+cat a.txt | tail -2
+cat a.txt | head -2
+head -c -5 a.txt
+tail -c +40 a.txt
+# cat
+cat -n words.txt
+cat -b tabs.txt
+cat -A tabs.txt
+cat -s tabs.txt
+cat words.txt nums.txt
+# known difference: CR LF is the line end here, GNU shows the CR as ^M
+[x] cat -E crlf.txt
+cat -T tabs.txt
+cat -ns tabs.txt
+cat nonl.txt empty.txt a.txt
+[o] cat nosuch.txt words.txt
+# cut
+cut -d, -f2 data.csv
+cut -d, -f1,3 data.csv
+cut -d, -f2- data.csv
+cut -c1-3 words.txt
+cut -c2,4 words.txt
+cut -f2 tabs.txt
+cut -s -f3 tabs.txt
+cut -d, -f1,3 --output-delimiter=: data.csv
+cut -d, --complement -f2 data.csv
+cut -b1-2 words.txt
+cut -c-2 words.txt
+cut -c3- words.txt
+cut -d" " -f2 words.txt
+# tr
+cat words.txt | tr a-z A-Z
+cat words.txt | tr -d aeiou
+cat words.txt | tr -s p
+cat words.txt | tr -cd "a-z\n"
+cat words.txt | tr "[:lower:]" "[:upper:]"
+cat words.txt | tr -c "a-z\n" _
+cat words.txt | tr "\n" ,
+cat words.txt | tr -s "a-z" "A-Z"
+cat words.txt | tr -d "[:space:]"
+cat words.txt | tr abc xy
+# nl tac rev seq
+nl words.txt
+nl -ba tabs.txt
+nl -w3 -s: words.txt
+nl -v10 -i5 a.txt
+tac words.txt
+tac nonl.txt
+# Git for Windows has no rev
+rev words.txt  ==>  perl -lne 'print scalar reverse' words.txt
+seq 5
+seq 2 5
+seq 1 2 9
+seq -s, 5
+seq -w 8 11
+seq 0.5 0.5 2
+seq 5 -1 1
+seq 3 1
+seq -s " " 3
+# printf
+printf "%s-%d\n" a 5
+printf "%5.2f|%-4s|%x\n" 3.14159 ab 255
+printf "%s\n" a b c
+printf "%03d %o %c\n" 7 8 xyz
+printf "no newline"
+printf "%s %s\n" a b c
+printf "%5s|%-5s|\n" ab cd
+# (a doubled backslash cannot be handed to bash.exe unchanged; the unit tests cover it)
+printf "a\tb\101\n"
+# base64 / xxd / hashes
+base64 words.txt
+base64 -w 20 words.txt
+base64 words.txt | base64 -d
+base64 bin.dat
+xxd words.txt
+xxd -p words.txt
+xxd -l 20 -c 8 words.txt
+xxd -u -g 1 -l 16 words.txt
+xxd -s 5 -l 10 words.txt
+xxd -p words.txt | xxd -r -p
+xxd bin.dat
+md5sum words.txt  ==>  md5sum --text words.txt
+sha256sum words.txt nums.txt  ==>  sha256sum --text words.txt nums.txt
+sha1sum words.txt  ==>  sha1sum --text words.txt
+sha512sum words.txt  ==>  sha512sum --text words.txt
+cat words.txt | md5sum  ==>  cat words.txt | md5sum --text
+md5sum bin.dat empty.txt  ==>  md5sum --text bin.dat empty.txt
+# diff
+diff a.txt b.txt
+[o] diff -q a.txt b.txt
+diff a.txt a.txt
+diff -i words.txt words.txt
+diff nonl.txt a.txt
+diff words.txt dups.txt
+diff a.txt nonl.txt
+# paths
+basename /a/b/c.txt
+basename /a/b/c.txt .txt
+basename -s .txt a/b.txt c/d.txt
+basename -a a/b c/d
+basename a/b/
+dirname /a/b/c.txt
+dirname a
+dirname /a
+dirname a/b/
+dirname a/b/c d/e
+# xargs / tee
+seq 5 | xargs -n 2 echo
+seq 3 | xargs -I{} echo n={}
+seq 3 | tee out.txt & type out.txt  ==>  seq 3 | tee out.txt ; cat out.txt
+cat words.txt | xargs -n 4 echo
+# ls
+ls
+ls -a
+ls -1
+ls sub
+ls -F
+ls -p
+ls -d sub
+ls -r
+ls -S
+ls *.txt
+[e] ls nosuch
+ls -1 sub words.txt
+[p] ls -R
+ls -A sub
+ls -1r sub/deep
+ls -X
+ls -1S
+# find
+[ps] find . -name "*.txt"
+[ps] find sub -type f
+[ps] find . -type d
+[ps] find . -maxdepth 1 -type f
+[ps] find . -name "*.log" -o -name "c*"
+[ps] find . -size +0 -name "*.csv"
+[ps] find . -empty
+[ps] find . -not -name "*.txt" -type f
+[ps] find . -path "*deep*"
+[ps] find . -mindepth 2
+[ps] find . -iname "A*"
+[ps] find sub
+[ps] find . -type f -size -1k
+[ps] find . -name sub -prune -o -type f -print
+[ps] find . -maxdepth 1 ! -name "*.txt"
+[ps] find sub -name "*.txt" -exec cat {} ;  ==>  find sub -name "*.txt" -exec cat {} \;
+[ps] find . -type f -name "[ab].txt"
+[ps] find . -depth -name "*e*"
+[ps] find words.txt sub/a.txt
+[ps] touch -d 2020-01-01 words.txt && find . -newer words.txt
+[ps] touch -d 2020-01-01 sub/a.txt && find . ! -newer sub/a.txt
+touch -t 202001021530.45 a.txt && date -r a.txt "+%F %T"  ==>  touch -t 202001021530.45 a.txt && TZ= date -r a.txt "+%F %T"
+touch -d "2021-03-04 05:06:07" a.txt && touch -r a.txt b.txt && date -r b.txt +%s  ==>  TZ= touch -d "2021-03-04 05:06:07" a.txt && touch -r a.txt b.txt && date -r b.txt +%s
+[ps] find . -type f -size +100c
+# date
+date -u -d @0 +%FT%T
+date -u -d "2026-12-10 14:05" "+%a %b %e %j %U %V %G %u %w"
+date -u -d "2024-02-29" +%A,%B
+date -u -d @1700000000 -R
+date -u -d @1700000000 -Iseconds
+date -u -d @1700000000 "+%s %y %C %I %p %Z %z"
+date -u -d @1700000000
+
+# cmp comm paste
+cmp a.txt a.txt
+[o] cmp a.txt b.txt  ==>  cmp a.txt b.txt | sed s/char/byte/
+cmp -s a.txt b.txt
+cmp -l nonl.txt crlf.txt
+[o] cmp a.txt nosuch.txt
+[o] cmp words.txt dups.txt  ==>  cmp words.txt dups.txt | sed s/char/byte/
+cmp -n 3 a.txt b.txt
+cmp empty.txt empty.txt
+cmp empty.txt a.txt
+cat a.txt | cmp - a.txt
+cat a.txt | cmp a.txt
+comm a.txt b.txt
+comm -12 a.txt b.txt
+comm -3 a.txt b.txt
+comm -23 a.txt b.txt
+comm -13 a.txt b.txt
+comm -1 a.txt b.txt
+comm dups.txt empty.txt
+sort words.txt > w1 && sort dups.txt > w2 && comm w1 w2
+paste a.txt b.txt
+paste -d, a.txt b.txt nums.txt
+paste -d ":-" a.txt b.txt nums.txt
+paste -s a.txt
+paste -s -d+ nums.txt
+paste -sd, a.txt nums.txt
+paste nonl.txt a.txt
+seq 6 | paste - -
+seq 7 | paste - - -
+seq 4 | paste -d= - -
+seq 5 | paste -s -d+
+paste empty.txt a.txt
+[o] paste nosuch.txt a.txt
+cut -d, -f1 data.csv | paste -sd,
+paste -d, a.txt a.txt
+seq 4 | paste a.txt - a.txt -
+paste -s a.txt a.txt

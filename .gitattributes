@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+# These fixtures exercise line endings, trailing whitespace and embedded control bytes.
+tests/cases/* -text
+tests/ext/*.txt -text
+tests/unix/*.txt -text

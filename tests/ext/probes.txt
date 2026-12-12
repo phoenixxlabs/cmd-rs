@@ -1,0 +1,251 @@
+set /a N=1+2
+echo [%N%]
+===
+set "Q=quoted"
+echo [%Q%]
+set Q
+set "Q
+===
+set /p P=prompt text<nul
+echo [%P%]
+set /
+===
+set V=abc
+if defined V echo defined
+===
+if /i "A"=="a" echo slash-i
+===
+if 1 lss 2 echo lss
+===
+if 1 equ 1 echo equ
+===
+if cmdextversion 1 echo cmdext
+===
+if errorlevel 0 echo errorlevel
+if exist t.bat echo exist
+if not "a"=="b" (echo block) else (echo else)
+if "a"=="a" echo eq
+===
+for %%i in (a b) do echo %%i
+===
+for /l %%i in (1,1,2) do echo %%i
+===
+for /f "tokens=2" %%i in ("x y z") do echo %%i
+===
+for /d %%i in (*) do echo d %%i
+===
+for /r %%i in (nothing) do echo r %%i
+===
+for %%i in (t.bat) do echo [%%~nxi] [%%~xi] [%%~i]
+===
+echo [%~n0] [%~x0] [%0] [%*] [%~1] [%1]
+===
+call :label one two
+echo after %errorlevel%
+goto done
+:label
+echo in label [%1] [%2]
+:done
+===
+goto :eof
+echo not skipped
+===
+goto :done
+echo skipped
+:done
+echo at done
+===
+shift /1
+echo [%0] [%1] [%2]
+shift
+echo [%0] [%1] [%2]
+===
+md deep\er\est
+echo %errorlevel%
+dir /b /ad
+===
+md est
+cd /d est
+cd
+===
+md "sp ace"
+cd sp ace
+cd
+===
+md est
+pushd est
+cd
+popd
+cd
+===
+setlocal enabledelayedexpansion
+set V=x
+echo [!V!]
+endlocal
+setlocal enableextensions
+set /a N=5
+echo [%N%]
+===
+set V=abcdef
+echo [%V:~1,2%] [%V:a=X%] [%V%]
+===
+echo [%RANDOM%] [%CD%] [%ERRORLEVEL%] [%DATE%] [%TIME%] [%CMDCMDLINE%] [%CMDEXTVERSION%] [%HIGHESTNUMANODENUMBER%]
+===
+echo x>f.txt
+del /q f.txt
+del /s /q nothing.txt
+erase /f nothing.txt
+===
+color 07
+color zz
+===
+prompt $P$G$+$M
+echo on
+rem x
+===
+assoc .txt
+===
+ftype txtfile
+===
+endlocal & echo [%V%]
+===
+call echo called
+call :nolabel
+===
+date /t
+===
+time /t
+===
+set V=1 & set V
+===
+echo.%~dp0
+===
+ver | find "Version" >nul && echo and-ok
+(echo paren)
+===
+exit /b 7
+===
+set /a N=1+2
+set | find "N="
+set | find "/a"
+===
+set "Q=quoted"
+set | find "Q"
+===
+set Q=1
+set Q
+===
+set /p P=text<nul
+set | find "P="
+set | find "/p"
+===
+set A B=c d
+set | find "A B"
+set =x
+set x=
+set x
+===
+set X==y
+set | find "X="
+set Y= spaced
+set | find "Y="
+set  Z=lead
+set | find "Z="
+===
+set "A=1" & set | find "A="
+===
+setlocal
+set X=1
+endlocal
+echo [%X%]
+===
+if "%1"=="a1" (echo first) else echo other
+===
+dir /b t.bat
+type t.bat | find /c "setlocal"
+===
+mkdir a\b
+md a
+md a\b
+dir /b /s /ad
+===
+chdir
+===
+cd /d \
+cd
+===
+cd \
+cd
+===
+cd "sp ace"
+===
+md "sp ace"
+cd "sp ace"
+cd
+===
+if not defined V echo x
+===
+if "a" == "a" echo spaced
+===
+if a==a if b==b echo nested
+===
+if exist t.bat (echo yes) else (echo no)
+===
+for %%i in (1 2) do for %%j in (a) do echo %%i%%j
+===
+for %%i in (*.bat) do echo %%i
+===
+echo %*
+===
+echo %0 %1 %2 %3
+===
+goto eof
+:eof
+echo at eof label
+===
+call :sub
+echo back
+goto end
+:sub
+echo in sub
+exit /b
+:end
+===
+call :sub a b
+goto end
+:sub
+echo [%1] [%0]
+goto :EOF
+:end
+echo end
+===
+pushd .
+popd
+popd
+echo %errorlevel%
+===
+endlocal
+set /a X=2
+echo [%X%]
+===
+setlocal enableextensions
+if defined PATH echo on again
+endlocal
+if defined PATH echo still
+===
+start "" /b cmd /c echo t
+===
+del nothing.txt /q
+===
+echo %date% %time% [%cd%]
+===
+rem with a caret ^
+echo next
+===
+path
+path ;
+path
+===
+prompt
+echo on
+rem

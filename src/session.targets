@@ -1,0 +1,36 @@
+<Project>
+  <!-- Preserve the SDK's normal after-import when one exists. -->
+  <Import Project="$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets"
+          Condition="Exists('$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets')" />
+  <UsingTask TaskName="Exec" Override="true" TaskFactory="RoslynCodeTaskFactory"
+             Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(OS)' == 'Windows_NT'"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Reference Include="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll" />
+      <Code Type="Class" Language="cs"><![CDATA[
+        public class Exec : Microsoft.Build.Tasks.Exec {
+          private readonly string sessionDirectory = System.IO.Path.GetDirectoryName(
+              System.Environment.GetEnvironmentVariable("CustomAfterMicrosoftCommonTargets"));
+
+          public Exec() {
+            // A project-supplied ToolPath is applied after construction.
+            ToolPath = sessionDirectory;
+          }
+
+          public override bool Execute() {
+            if (System.Environment.GetEnvironmentVariable("CMDRS_REDIRECT_SYSTEM_CMD") == "1"
+                && !string.IsNullOrEmpty(ToolPath) && !string.IsNullOrEmpty(ToolExe)) {
+              var requested = System.IO.Path.Combine(ToolPath, ToolExe);
+              var system = System.IO.Path.Combine(System.Environment.SystemDirectory, "cmd.exe");
+              if (string.Equals(requested.Replace('/', '\\'), system, System.StringComparison.OrdinalIgnoreCase)) {
+                ToolPath = sessionDirectory;
+                ToolExe = "cmd.exe";
+              }
+            }
+            return base.Execute();
+          }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>
