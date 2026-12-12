@@ -6,9 +6,18 @@ use crate::io;
 use crate::shell::Shell;
 use crate::win::*;
 
-/// Colour is wanted unless NO_COLOR says otherwise.
+/// The welcome is printed before the editor configures the console. A fresh
+/// console can have VT output disabled even on a system that supports it.
 pub fn colour() -> bool {
-    !get_env("NO_COLOR").is_some_and(|v| !v.is_empty())
+    if get_env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let out = io::stdout();
+    let mut mode = 0;
+    unsafe {
+        GetConsoleMode(out, &mut mode) != 0
+            && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 || SetConsoleMode(out, mode | 1 | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+    }
 }
 
 fn home() -> Option<String> {

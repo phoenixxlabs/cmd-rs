@@ -20,12 +20,12 @@ function Invoke-RestMethod($Uri, $TimeoutSec, $MaximumRedirection) {
     return (Get-Content -Raw -LiteralPath .\meta.json | ConvertFrom-Json)
 }
 function Invoke-WebRequest($Uri, [switch]$UseBasicParsing, $OutFile, $TimeoutSec, $MaximumRedirection) {
-    if ($Uri -ceq "https://github.com/phoenixxlabs/cmd-rs/releases/download/v0.2.2/$env:ASSET") {
+    if ($Uri -ceq "https://github.com/phoenixxlabs/cmd-rs/releases/download/v0.2.3/$env:ASSET") {
         Set-Content -LiteralPath .\github-request -Value 'seen'
         [IO.File]::WriteAllText($OutFile, 'partial')
         throw 'Download interrupted'
     }
-    if ($Uri -cne "https://cdn.phoenixxlabs.com/cmd-rs/0.2.2/$env:ASSET" -or $MaximumRedirection -ne 0) {
+    if ($Uri -cne "https://cdn.phoenixxlabs.com/cmd-rs/0.2.3/$env:ASSET" -or $MaximumRedirection -ne 0) {
         throw 'Unexpected source'
     }
     Set-Content -LiteralPath .\cdn-request -Value 'seen'
@@ -46,7 +46,7 @@ def run(root, arch, case):
         # Run the embedded script at top level, as the Rust host does.
         (cwd / "stub.ps1").write_text(STUB + (root / "update.ps1").read_text(encoding="utf-8-sig"))
         digest = hashlib.sha256(binary).hexdigest() if case != "corrupt" else "0" * 64
-        meta = dict(tag_name="v0.2.2", draft=False, prerelease=False, assets=[
+        meta = dict(tag_name="v0.2.3", draft=False, prerelease=False, assets=[
             dict(name=asset, size=len(binary), digest="sha256:" + digest)])
         (cwd / "meta.json").write_text(json.dumps(meta))
         env = dict(os.environ, ProgramFiles=folder, ProgramW6432=folder, CMDRS_UPDATE_PATH=str(exe),

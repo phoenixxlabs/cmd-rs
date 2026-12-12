@@ -1,6 +1,8 @@
 # Changes
 
-## 0.2.2
+## 0.2.3
+
+- Enable colour output before printing the welcome in standalone console windows. Use plain text when VT output is unavailable.
 
 - Add PhoenixxLabs Setup with Start menu launchers, an optional desktop shortcut, a Windows Terminal profile, wt-rs integration and a getting started guide.
 - Offer a reversible per-account ComSpec setting. Leave Windows system files in place.
