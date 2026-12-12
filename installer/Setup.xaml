@@ -102,10 +102,14 @@
           <StackPanel><TextBlock FontWeight="SemiBold">Windows Terminal profile</TextBlock>
           <TextBlock Name="TerminalHint" FontSize="13" Foreground="#555C70" Margin="0,4,0,0">Add cmd-rs to the menu without editing your settings.</TextBlock></StackPanel>
         </CheckBox>
-        <CheckBox Name="Wt" Margin="0,0,0,10" AutomationProperties.Name="Open in wt-rs">
+        <Grid Margin="0,0,0,10">
+        <CheckBox Name="Wt" AutomationProperties.Name="Open in wt-rs">
           <StackPanel><TextBlock FontWeight="SemiBold">Open in wt-rs</TextBlock>
-          <TextBlock Name="WtHint" FontSize="13" Foreground="#555C70" Margin="0,4,0,0">Choose your wt-rs executable to add a Start shortcut.</TextBlock></StackPanel>
+          <TextBlock Name="WtHint" FontSize="13" Foreground="#555C70" Margin="0,4,0,0">Detecting wt-rs...</TextBlock></StackPanel>
         </CheckBox>
+        <Button Name="BrowseWt" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,51,0"
+                Padding="12,7" FontSize="13" Foreground="#5140C4" AutomationProperties.Name="Browse for portable wt-rs">Browse</Button>
+        </Grid>
         <CheckBox Name="DefaultShell" Margin="0,0,0,10" AutomationProperties.Name="Use cmd-rs as my account’s ComSpec">
           <StackPanel><TextBlock FontWeight="SemiBold">Use cmd-rs as my account’s ComSpec</TextBlock>
           <TextBlock Name="DefaultShellHint" FontSize="13" Foreground="#555C70" Margin="0,4,0,0">Some older apps may behave differently. Off by default.</TextBlock></StackPanel>

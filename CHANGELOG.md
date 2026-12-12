@@ -1,5 +1,10 @@
 # Changes
 
+## 0.2.5
+
+- Detect installed wt-rs automatically when adding its Start menu shortcut. Browse only when choosing a portable copy.
+- Remember the selected copy across repairs and recover from a moved or missing executable without using the Windows Terminal alias.
+
 ## 0.2.4
 
 - Use the PhoenixxLabs WPF installer shared with wt-rs. Add maintenance and removal through the same window.

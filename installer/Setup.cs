@@ -19,7 +19,7 @@ internal class SetupWindow
     readonly CheckBox desktop, compat, profile, wt, account;
     bool second;
     static bool maintenance;
-    string wtPath=Install.WtPath;
+    string wtPath=Install.FindWt();
     bool removing, busy, done;
 
     T Find<T>(string name) { return (T)window.FindName(name); }
@@ -57,7 +57,18 @@ internal class SetupWindow
         account.IsChecked=Install.Owns;
         account.IsEnabled=Install.Current==null || Install.Owns;
         if(!account.IsEnabled)Text("DefaultShellHint","Your existing account ComSpec will be preserved.");
-        if(!File.Exists(wtPath))wtPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Programs\wt-rs\wt.exe");
+        RefreshWt();
+        Find<Button>("BrowseWt").Click+=delegate{
+            var dlg=new Microsoft.Win32.OpenFileDialog {Title="Locate a portable copy of wt-rs",Filter="wt-rs (wt.exe)|wt.exe",FileName="wt.exe"};
+            if(dlg.ShowDialog(window)!=true)return;
+            if(!Install.IsWtCandidate(dlg.FileName)){
+                MessageBox.Show(window,"Select wt.exe from wt-rs. Windows Terminal has a separate profile option.","Open in wt-rs");
+                return;
+            }
+            wtPath=dlg.FileName;
+            RefreshWt();
+            wt.IsChecked=true;
+        };
         Find<Hyperlink>("Guide").Click+=delegate{Process.Start(Install.Guide);};
         Find<Hyperlink>("Reference").Click+=delegate{Process.Start("https://phoenixxlabs.com/cmd-commands");};
         bool installed=Install.Installed;
@@ -72,7 +83,7 @@ internal class SetupWindow
             desktop.IsChecked=Install.Flag("Desktop");
             compat.IsChecked=Install.Flag("Compat",true);
             profile.IsChecked=Install.Flag("Terminal");
-            wt.IsChecked=Install.Flag("Wt") && File.Exists(wtPath);
+            wt.IsChecked=Install.Flag("Wt") && wt.IsEnabled;
         }
         Find<Hyperlink>("Terms").Click+=delegate {
             string text="";
@@ -100,6 +111,7 @@ internal class SetupWindow
         remove.Click+=delegate{ConfirmRemoval();};
         primary.Click+=delegate{
             if(!done && !removing && !second){
+                RefreshWt();
                 second=true;
                 cancel.IsCancel=false;
                 cancel.Content="Back";
@@ -112,11 +124,6 @@ internal class SetupWindow
                 return;
             }
             if (!done) {
-                if(!removing && wt.IsChecked==true){
-                    var dlg=new Microsoft.Win32.OpenFileDialog {Title="Choose wt.exe from wt-rs",Filter="wt-rs (wt.exe)|wt.exe|Programs (*.exe)|*.exe",FileName=File.Exists(wtPath)?wtPath:"wt.exe"};
-                    if(dlg.ShowDialog(window)!=true)return;
-                    wtPath=dlg.FileName;
-                }
                 if(!removing && account.IsChecked==true && !Install.Owns &&
                     MessageBox.Show(window,"Some applications will use cmd-rs instead of Windows CMD. Sign out and back in to refresh this setting. Clear this option in Setup to undo it. Continue?",
                         "Change account ComSpec?",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
@@ -129,6 +136,14 @@ internal class SetupWindow
             window.Close();
         };
         if(uninstall) ConfirmRemoval();
+    }
+    void RefreshWt()
+    {
+        if(!Install.IsWtCandidate(wtPath))wtPath=Install.FindWt();
+        wt.IsEnabled=wtPath.Length>0;
+        if(!wt.IsEnabled)wt.IsChecked=false;
+        wt.ToolTip=wt.IsEnabled?wtPath:null;
+        Text("WtHint",wt.IsEnabled?"wt-rs found. Add a Start menu shortcut.":"Install wt-rs or browse for a portable copy.");
     }
     void Status(string heading,string intro,string message)
     {
@@ -215,7 +230,7 @@ internal class SetupWindow
                 try {
                     if(quiet) Install.Apply(uninstall,Array.IndexOf(args,"--desktop")>=0 || Install.Flag("Desktop"),
                         Install.Flag("Compat",true),Array.IndexOf(args,"--terminal")>=0 || Install.Flag("Terminal"),
-                        Install.Flag("Wt")?Install.WtPath:"",Install.Owns,maintenance);
+                        Install.Flag("Wt")?Install.FindWt():"",Install.Owns,maintenance);
                     else {
                         var ui=new SetupWindow(uninstall);
                         if(preview)ui.Preview(args[1]);else ui.window.ShowDialog();

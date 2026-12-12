@@ -20,8 +20,9 @@ To make it the default, choose Settings > Startup > Default profile > cmd-rs.
 
 wt-rs
 Restart wt-rs to discover cmd-rs. Choose it in the profile menu.
-The optional shortcut starts wt-rs with that profile. If you move wt-rs,
-run Setup again to select the new location of wt.exe.
+Select Open in wt-rs in Setup to add a Start menu shortcut. Setup detects
+the installed application automatically. For a portable copy, use Browse
+to select its wt.exe. Setup remembers your choice.
 
 Running a batch file
 Open cmd-rs, change to the folder containing your script, then type its name.

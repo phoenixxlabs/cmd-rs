@@ -25,6 +25,37 @@ internal static class Install
     const string State = @"Software\PhoenixxLabs\cmd-rs";
     static readonly string[] Files = {"cmd-rs.exe","cmd-rs-setup.exe","cmd-rs.ico","LICENSE","COMMERCIAL-LICENSE.md","Getting_started.txt"};
     public static string WtPath { get { return Registry.GetValue(@"HKEY_CURRENT_USER\"+State,"WtPath","") as string ?? ""; } }
+    // Windows Terminal also exposes wt.exe. Never resolve the bare name on PATH.
+    public static bool IsWtCandidate(string path)
+    {
+        if(String.IsNullOrWhiteSpace(path) || path.Length<4 || path[1]!=':' || path[2]!='\\' || !File.Exists(path))return false;
+        string full=Path.GetFullPath(path);
+        if(!String.Equals(Path.GetFileName(full),"wt.exe",StringComparison.OrdinalIgnoreCase))return false;
+        if(full.IndexOf(@"\WindowsApps\",StringComparison.OrdinalIgnoreCase)>=0)return false;
+        try {
+            var info=FileVersionInfo.GetVersionInfo(full);
+            return (info.ProductName??"").IndexOf("Windows Terminal",StringComparison.OrdinalIgnoreCase)<0
+                && (info.CompanyName??"").IndexOf("Microsoft",StringComparison.OrdinalIgnoreCase)<0;
+        } catch(IOException){return false;}
+        catch(UnauthorizedAccessException){return false;}
+        catch(System.ComponentModel.Win32Exception){return false;}
+    }
+
+    public static string FindWt()
+    {
+        string saved=WtPath;
+        if(IsWtCandidate(saved))return saved;
+        const string registration=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoenixxLabs.wt-rs";
+        string location=Registry.GetValue(registration,"InstallLocation",null) as string;
+        string standard=Path.Combine(Environment.GetFolderPath(Folder.LocalApplicationData),@"Programs\wt-rs");
+        foreach(string dir in new[]{location,standard}){
+            if(String.IsNullOrWhiteSpace(dir))continue;
+            string candidate=dir.Trim().Trim('"').TrimEnd('\\')+@"\wt.exe";
+            if(IsWtCandidate(candidate))return candidate;
+        }
+        return "";
+    }
+
     public static bool Flag(string name,bool fallback=false) {
         object val=Registry.GetValue(@"HKEY_CURRENT_USER\"+State,name,null);
         return val is int ? (int)val==1 : fallback;
@@ -105,7 +136,7 @@ internal static class Install
     {
         bool owned=Installed;
         if(remove && !owned)throw new IOException("cmd-rs is not installed for this account.");
-        if(!remove && wt.Length>0 && !File.Exists(wt))throw new IOException("Select an existing wt-rs executable.");
+        if(!remove && wt.Length>0 && !IsWtCandidate(wt))throw new IOException("wt-rs is unavailable. Go back to select a different copy or clear the shortcut option.");
         if(!remove && account && Current!=null && !Owns)throw new IOException("An existing account ComSpec is already set.");
         if(File.Exists(Shell)){
             try { using(File.Open(Shell,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){} }
@@ -138,7 +169,7 @@ internal static class Install
             if(compat || Flag("Compat"))
                 Shortcut(Path.Combine(Menu,"cmd-rs (CMD mode).lnk"),Shell,"/session:redirect",!remove && compat,undo,backups);
             if(wt.Length>0 || Flag("Wt"))
-                Shortcut(Path.Combine(Menu,"cmd-rs in wt-rs.lnk"),wt.Length>0?wt:WtPath,
+                Shortcut(Path.Combine(Menu,"cmd-rs in wt-rs.lnk"),!remove && wt.Length>0?wt:WtPath,
                     "-p \"cmd-rs\" -d \""+Environment.GetFolderPath(Folder.UserProfile)+"\"",!remove && wt.Length>0,undo,backups);
             if((!remove && profile) || Flag("Terminal")){
                 if(File.Exists(Fragment) && !Flag("Terminal"))throw new IOException("A profile already exists at "+Fragment);

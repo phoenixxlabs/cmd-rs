@@ -48,7 +48,7 @@ home folder. Choose **Continue** to review terminal integration. Use **Modify** 
 
 - **CMD mode** starts a private session with its own `cmd.exe` and child-process PATH.
 - **Windows Terminal** adds a profile. Restart Terminal to see it.
-- **wt-rs** detects the installed shell. Select its `wt.exe` to add a dedicated shortcut.
+- **wt-rs** detects the installed shell. Select **Open in wt-rs** for a dedicated shortcut. Setup finds installed wt-rs automatically. Use **Browse** for a portable copy.
 - **Account ComSpec** is off by default. It changes which shell applications using
   that variable start. Sign out and back in to refresh it. Clear the option to undo it.
   System files, global PATH and applications using absolute paths stay unchanged.

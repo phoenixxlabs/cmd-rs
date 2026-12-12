@@ -54,7 +54,7 @@ After a public release, compare the live manifest with the GitHub asset digests.
 ## Offline update tests
 
 [The update harness](../tests/self_update.py) uses a controlled fixture for the
-0.1.99 to 0.2.4 transition. The fixture directory contains `seed` and `release`
+0.1.99 to 0.2.5 transition. The fixture directory contains `seed` and `release`
 subfolders with both architecture-specific builds. Compile
 [release_fixture.cs](../tests/release_fixture.cs) as `GitHub CLI/gh.exe` and
 [release_probe.cs](../tests/release_probe.cs) as `probe.exe` inside that
