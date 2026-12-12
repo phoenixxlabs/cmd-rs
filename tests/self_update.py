@@ -31,7 +31,7 @@ def run(root, arch, scenario):
         if scenario != "failed-download":
             (wd / "asset").write_bytes(release)
         digest = hashlib.sha256(release).hexdigest()
-        tag = {"same": "v0.1.99", "older": "v0.1.0", "invalid": "v0.2.3/other"}.get(scenario, "v0.2.3")
+        tag = {"same": "v0.1.99", "older": "v0.1.0", "invalid": "v0.2.4/other"}.get(scenario, "v0.2.4")
         asset = dict(name=name, size=len(release), digest="sha256:" + digest)
         if scenario == "corrupt":
             asset["digest"] = "sha256:" + "0" * 64
@@ -63,7 +63,7 @@ def run(root, arch, scenario):
             text, status, _, _ = conpty.session(line, [reply + "\r"], str(wd), env, end="", raw=True)
             proc = sp.CompletedProcess(args, status, text.encode(), text.encode())
             if scenario in ("decline", "default", "unexpected", "running", "strict"):
-                assert "Install cmd-rs 0.2.3 now?" in text, (scenario, text)
+                assert "Install cmd-rs 0.2.4 now?" in text, (scenario, text)
         skipped = scenario in ("decline", "default", "unexpected", "redirected")
         installs = scenario in ("running", "strict", "portable")
         good = installs or skipped or scenario in ("check", "same", "older")
@@ -72,7 +72,7 @@ def run(root, arch, scenario):
         if installs or scenario == "rollback":
             assert backup.read_bytes() == previous
         if installs:
-            assert sp.check_output([exe, "--cmd-rs-version"], cwd=wd, env=env).startswith(b"cmd-rs 0.2.3 ")
+            assert sp.check_output([exe, "--cmd-rs-version"], cwd=wd, env=env).startswith(b"cmd-rs 0.2.4 ")
         elif scenario == "rollback":
             assert b"Restored cmd-rs" in proc.stderr
         elif scenario == "backup":

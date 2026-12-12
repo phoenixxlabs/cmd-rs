@@ -26,9 +26,6 @@ jobs:
       - run: cargo test --locked --release --bin cmd-rs --test maintenance
       - run: cargo test --locked --release --test diff -- --nocapture
       - run: ./scripts/update-notices.ps1 -Check
-      - name: Install NSIS if missing
-        run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - run: ./scripts/build-release.ps1
       - name: Check both release builds
         run: |

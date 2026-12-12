@@ -12,7 +12,7 @@ credentials and deployment notes. Check both executable files for build paths.
 
 ## Build and package
 
-Install NSIS 3 (or set `MAKENSIS` to its executable) and the .NET Framework 4.8 build tools.
+Use the .NET Framework 4.8 compiler and WPF assemblies included with Windows.
 Run the following commands in a disposable Windows build environment.
 
 ```powershell
@@ -34,7 +34,7 @@ Push a version tag only for a reviewed commit. The release workflow builds a
 **draft**. Review its files and notes, including the two Required Notice lines
 from [LICENSE](../LICENSE). Verify the SHA-256 digest and size of each executable.
 Check the Setup options, review screen, home directory, shortcuts, profile JSON and removal in a disposable Windows account. Confirm that a custom user ComSpec survives setup and removal.
-Use **Open cmd-rs** in a fresh classic console with VT processing initially off. Check the welcome for literal escape sequences, then resize before typing the first command.
+Use **Launch cmd-rs** in a fresh classic console with VT processing initially off. Check the welcome for literal escape sequences, then resize before typing the first command.
 Download both builds in a test VM and check interactive startup, batch exit codes,
 updates from the preceding version and recovery after an interrupted download.
 
@@ -54,7 +54,7 @@ After a public release, compare the live manifest with the GitHub asset digests.
 ## Offline update tests
 
 [The update harness](../tests/self_update.py) uses a controlled fixture for the
-0.1.99 to 0.2.3 transition. The fixture directory contains `seed` and `release`
+0.1.99 to 0.2.4 transition. The fixture directory contains `seed` and `release`
 subfolders with both architecture-specific builds. Compile
 [release_fixture.cs](../tests/release_fixture.cs) as `GitHub CLI/gh.exe` and
 [release_probe.cs](../tests/release_probe.cs) as `probe.exe` inside that

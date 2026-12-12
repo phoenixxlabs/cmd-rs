@@ -1,18 +1,19 @@
 param([Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference='Stop'
-Push-Location $PSScriptRoot
-try {
-    $nsis = $env:MAKENSIS
-    if (!$nsis) { $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
-    if (!(Test-Path -LiteralPath $nsis)) { throw 'Install NSIS 3 or set MAKENSIS to the compiler path.' }
-    $compiler = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe"
-    $source = (Get-Content Setup.cs -Raw -Encoding UTF8).Replace('APP_VERSION',$Version)
-    $source | Set-Content ..\target\Setup.cs -Encoding UTF8
-    & $nsis /V2 "/DVERSION=$Version" setup.nsi
-    if ($LASTEXITCODE) { throw 'NSIS packaging failed.' }
-    & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /out:..\dist\cmd-rs-setup.exe /win32manifest:setup.manifest /win32icon:..\docs\images\phoenixxlabs.ico /resource:..\dist\cmd-rs-engine.exe,engine /resource:..\docs\images\phoenixxlabs.png,logo /resource:..\LICENSE,licence ..\target\Setup.cs
-    if ($LASTEXITCODE) { throw 'Setup compilation failed.' }
-} finally {
-    Remove-Item -LiteralPath ..\dist\cmd-rs-engine.exe -ErrorAction SilentlyContinue
-    Pop-Location
-}
+$root=Split-Path $PSScriptRoot
+$net=Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
+$src="$root\installer"
+$icon="$root\docs\images\phoenixxlabs.ico"
+$versionSource="$root\target\SetupVersion.cs"
+"[assembly: System.Reflection.AssemblyVersion(""$Version.0"")]" | Set-Content $versionSource -Encoding ascii
+$opts=@('/nologo','/target:winexe','/platform:anycpu','/optimize+','/utf8output',
+    "/out:$root\dist\cmd-rs-setup.exe","/win32icon:$icon","/resource:$icon,cmd-rs.ico",
+    "/resource:$src\Setup.xaml,Setup.xaml","/win32manifest:$PSScriptRoot\setup.manifest",
+    "/resource:$PSScriptRoot\getting-started.txt,Getting_started.txt",
+    "/resource:$PSScriptRoot\terminal-profile.json,terminal-profile.json",
+    "/resource:$root\LICENSE,LICENSE","/resource:$root\COMMERCIAL-LICENSE.md,COMMERCIAL-LICENSE.md",
+    '/r:System.Xaml.dll','/r:Microsoft.CSharp.dll')
+foreach($arch in 'x86','x64'){ $opts+="/resource:$root\dist\cmd-rs-$arch.exe,cmd-rs-$arch.exe" }
+foreach($lib in 'WindowsBase','PresentationCore','PresentationFramework'){ $opts+="/r:$net\WPF\$lib.dll" }
+& "$net\csc.exe" @opts "$src\Setup.cs" "$src\Install.cs" $versionSource
+if($LASTEXITCODE){ throw 'Installer build failed.' }

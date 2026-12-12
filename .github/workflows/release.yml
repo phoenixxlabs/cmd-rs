@@ -18,9 +18,6 @@ jobs:
       - run: rustup target add i686-pc-windows-msvc
       - run: cargo test --locked --release --bin cmd-rs --test maintenance
       - run: cargo test --locked --release --test diff -- --nocapture
-      - name: Install NSIS if missing
-        run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - run: ./scripts/build-release.ps1
       - run: ./scripts/package-release.ps1 -Tag $env:GITHUB_REF_NAME
       - name: Create a draft for review

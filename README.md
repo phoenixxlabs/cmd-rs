@@ -44,7 +44,7 @@ Device licences are a one-off purchase. Site licences renew yearly.
 Download [cmd-rs Setup](https://github.com/phoenixxlabs/cmd-rs/releases/latest/download/cmd-rs-setup.exe).
 Setup picks the x64 or x86 build, installs it for your Windows account and adds
 **cmd-rs** and **Getting started** to Start. Open **cmd-rs** to begin in your
-home folder. Run Setup again to change options, or uninstall from Windows Settings.
+home folder. Choose **Continue** to review terminal integration. Use **Modify** or **Uninstall** in Windows Settings to manage the installation.
 
 - **CMD mode** starts a private session with its own `cmd.exe` and child-process PATH.
 - **Windows Terminal** adds a profile. Restart Terminal to see it.

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Setup uses Windows Forms on .NET Framework and bundles an installer and uninstaller built with [NSIS](https://nsis.sourceforge.io/License).
+Setup uses Windows Presentation Foundation on .NET Framework.
 
 The [Cargo dependency inventory](dependency-notices.txt) is generated from
 the locked graph by [update-notices.ps1](../scripts/update-notices.ps1).

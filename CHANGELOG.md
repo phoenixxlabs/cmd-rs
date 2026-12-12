@@ -1,5 +1,10 @@
 # Changes
 
+## 0.2.4
+
+- Use the PhoenixxLabs WPF installer shared with wt-rs. Add maintenance and removal through the same window.
+- Preserve selected integrations when upgrading from 0.2.3 and restore files on setup failure.
+
 ## 0.2.3
 
 - Enable colour output before printing the welcome in standalone console windows. Use plain text when VT output is unavailable.

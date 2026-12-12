@@ -8,6 +8,7 @@
 !/SECURITY.md
 !/rustfmt.toml
 !/scripts/
+!/installer/
 !/.cargo/
 /.cargo/*
 !/.cargo/config.toml
