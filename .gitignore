@@ -2,6 +2,12 @@
 /*
 !/.gitignore
 !/.gitattributes
+!/.editorconfig
+!/.github/
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/rustfmt.toml
+!/scripts/
 !/.cargo/
 /.cargo/*
 !/.cargo/config.toml

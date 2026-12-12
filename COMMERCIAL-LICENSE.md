@@ -79,4 +79,6 @@ For a commercial purchase, the [commercial terms](https://phoenixxlabs.com/terms
 your order and your certificate form the agreement. A separately signed
 agreement takes precedence.
 
+For contributions, see [Licensing of contributions](CONTRIBUTING.md#licensing-of-contributions).
+
 If you’re contributing code, read [Licensing of contributions](CONTRIBUTING.md#licensing-of-contributions).

@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Add a contributor guide, security policy, issue forms and release checks for both Windows architectures.
+
 ## 0.2.0
 
 - Check and install cmd-rs releases with `update self`. Use `--check` for a preview.

@@ -86,5 +86,11 @@ for applications that use its absolute path.
 
 [Using a private shell session](docs/GUIDE.md#private-sessions) · [Reporting a difference](docs/GUIDE.md#reporting-a-difference)
 
+## Project notes
+
+- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Windows compatibility](docs/WINDOWS.md)
+- [Architecture](docs/ARCHITECTURE.md) · [File formats](docs/FILE-FORMATS.md) · [Third-party notices](docs/THIRD-PARTY.md)
+- [Building a release](docs/RELEASE.md) · [Version history](CHANGELOG.md)
+
 Copyright © 2026 Phoenixx. This project is source-available under
 [PolyForm Noncommercial](LICENSE) and a separate [commercial licence](COMMERCIAL-LICENSE.md).

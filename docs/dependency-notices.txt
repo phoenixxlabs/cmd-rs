@@ -1,0 +1,1 @@
+cmd-rs has no third-party Cargo package dependencies.

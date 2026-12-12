@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose a change to cmd-rs
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should happen?
+      description: Include a short example with invented data.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility
+      description: Should this work in strict CMD mode, at the enhanced prompt or both?
