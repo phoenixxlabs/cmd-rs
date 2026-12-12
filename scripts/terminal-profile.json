@@ -1,0 +1,11 @@
+{
+  "profiles": [
+    {
+      "guid": "{6ba4f049-4af4-4c55-aec8-3c530b8808ac}",
+      "name": "cmd-rs",
+      "commandline": "\"%LOCALAPPDATA%\\Programs\\cmd-rs\\cmd-rs.exe\"",
+      "startingDirectory": "%USERPROFILE%",
+      "hidden": false
+    }
+  ]
+}

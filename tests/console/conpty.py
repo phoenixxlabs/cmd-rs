@@ -158,6 +158,11 @@ def session(cmdline, steps, cwd, env, settle=0.25, raw=False, end='exit\r', prob
     time.sleep(0.4); quiet()
     for st in steps:
         text, wait = st if isinstance(st, tuple) else (st, 0)
+        if text is None:  # resize between the prompt and first key
+            k.ResizePseudoConsole.argtypes = [HPCON, COORD]
+            assert k.ResizePseudoConsole(hpc, COORD(wait, ROWS)) == 0
+            time.sleep(0.2)
+            continue
         send(text); last[0] = time.time()
         if wait: time.sleep(wait)
         quiet()

@@ -31,6 +31,8 @@ try {
         $hash = (Get-FileHash "$dist/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $asset"
     }
+    & "$PSScriptRoot/build-setup.ps1" -Version $version
+    $hashes += ("{0}  cmd-rs-setup.exe" -f (Get-FileHash "$dist/cmd-rs-setup.exe").Hash.ToLowerInvariant())
     $hashes | Set-Content "$dist/SHA256SUMS" -Encoding ascii
     $hashes
 } finally { Pop-Location }

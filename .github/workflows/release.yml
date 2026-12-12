@@ -18,10 +18,13 @@ jobs:
       - run: rustup target add i686-pc-windows-msvc
       - run: cargo test --locked --release --bin cmd-rs --test maintenance
       - run: cargo test --locked --release --test diff -- --nocapture
+      - name: Install NSIS if missing
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - run: ./scripts/build-release.ps1
       - run: ./scripts/package-release.ps1 -Tag $env:GITHUB_REF_NAME
       - name: Create a draft for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --generate-notes dist/cmd-rs-x64.exe dist/cmd-rs-x86.exe dist/SHA256SUMS LICENSE COMMERCIAL-LICENSE.md
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --generate-notes dist/cmd-rs-setup.exe dist/cmd-rs-x64.exe dist/cmd-rs-x86.exe dist/SHA256SUMS LICENSE COMMERCIAL-LICENSE.md

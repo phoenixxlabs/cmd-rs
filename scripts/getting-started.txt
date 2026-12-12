@@ -1,0 +1,47 @@
+cmd-rs  |  Getting started
+
+Open Start > cmd-rs. Your first prompt opens in your home folder.
+Type a command and press Enter. Try these one at a time.
+
+  pwd                   Show the current folder
+  ls -l                 List its contents with file sizes
+  dir /b                List names using Windows syntax
+  man grep              Read help for the built-in search tool
+  update self --check   Check for a newer version
+  update self           Review the version and choose whether to install
+  exit                  Close this shell
+
+Use Tab to complete a path, Ctrl+R to search history and Right Arrow to
+accept a suggestion. For all commands, visit https://phoenixxlabs.com/cmd-commands
+
+Windows Terminal
+Choose cmd-rs from the profile menu after restarting Windows Terminal.
+To make it the default, choose Settings > Startup > Default profile > cmd-rs.
+
+wt-rs
+Restart wt-rs to discover cmd-rs. Choose it in the profile menu.
+The optional shortcut starts wt-rs with that profile. If you move wt-rs,
+run Setup again to select the new location of wt.exe.
+
+Running a batch file
+Open cmd-rs, change to the folder containing your script, then type its name.
+For example, cd /d "C:\My project" followed by build.cmd.
+Only run scripts you trust.
+
+CMD mode
+The optional CMD mode shortcut selects a private cmd.exe for this session.
+It sets ComSpec and PATH for child processes. The enhanced Unix tools are
+off in this mode. Close the session to leave it. Absolute paths used by
+other programs can still open Microsoft CMD.
+
+Account default
+The optional user ComSpec setting applies to applications that read it.
+It leaves PATH and Windows system files alone. Sign out and back in to
+refresh inherited settings. To undo it, run Setup again and clear the
+option, or uninstall cmd-rs using Windows Settings > Apps > Installed apps.
+
+Updates and removal
+Use the enhanced prompt for update self, or run cmd-rs.exe --self-update
+from its install folder. Press Y to install or Enter to decline. Reopen
+cmd-rs to use a new version. Uninstall keeps your history and backups.
+Support, compatibility notes and licence terms: https://phoenixxlabs.com/cmd

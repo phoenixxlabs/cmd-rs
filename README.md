@@ -41,9 +41,21 @@ Device licences are a one-off purchase. Site licences renew yearly.
 
 ## Get started
 
-Download the [latest release](https://github.com/phoenixxlabs/cmd-rs/releases/latest).
-Choose `cmd-rs-x64.exe` for 64-bit Windows or `cmd-rs-x86.exe` for 32-bit Windows.
-Save it in a folder you can write to and open it. You can rename it to `cmd-rs.exe`.
+Download [cmd-rs Setup](https://github.com/phoenixxlabs/cmd-rs/releases/latest/download/cmd-rs-setup.exe).
+Setup picks the x64 or x86 build, installs it for your Windows account and adds
+**cmd-rs** and **Getting started** to Start. Open **cmd-rs** to begin in your
+home folder. Run Setup again to change options, or uninstall from Windows Settings.
+
+- **CMD mode** starts a private session with its own `cmd.exe` and child-process PATH.
+- **Windows Terminal** adds a profile. Restart Terminal to see it.
+- **wt-rs** detects the installed shell. Select its `wt.exe` to add a dedicated shortcut.
+- **Account ComSpec** is off by default. It changes which shell applications using
+  that variable start. Sign out and back in to refresh it. Clear the option to undo it.
+  System files, global PATH and applications using absolute paths stay unchanged.
+
+For a portable copy, choose `cmd-rs-x64.exe` or `cmd-rs-x86.exe` from the
+[release assets](https://github.com/phoenixxlabs/cmd-rs/releases/latest) and
+save it in a writable folder. These executables launch the shell directly.
 
 To build from source on Windows, install Rust with the MSVC toolchain and the
 Visual Studio C++ build tools. Run these commands in PowerShell from the checkout.
@@ -54,7 +66,7 @@ cargo build --locked --release
 ```
 
 Run `install.cmd` to copy that build to `%LOCALAPPDATA%\Programs\cmd-rs\cmd-rs.exe`.
-The installer leaves Windows CMD, your PATH and the system ComSpec setting alone.
+This source installation script leaves Windows CMD, your PATH and the system ComSpec setting alone.
 
 ## Try it
 

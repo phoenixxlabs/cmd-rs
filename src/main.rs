@@ -412,7 +412,7 @@ fn run() -> i32 {
     // silently run Unix fallbacks when a Windows command is absent.
     let replacement = sh.self_exe.rsplit('\\').next().is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"))
         || session::redirect_enabled()
-        || get_env("ComSpec").is_some_and(|s| s.replace('/', "\\").eq_ignore_ascii_case(&sh.self_exe));
+        || (start.command.is_some() && get_env("ComSpec").is_some_and(|s| s.replace('/', "\\").eq_ignore_ascii_case(&sh.self_exe)));
     sh.bridge_mode = match get_env("CMDRS_BRIDGE").as_deref().map(str::trim) {
         Some("0") => 0,
         Some("2") => 2,
@@ -488,8 +488,6 @@ fn run() -> i32 {
             return ret;
         }
         CTRL_C.store(false, Ordering::SeqCst);
-    } else {
-        io::out(&format!("cmd-rs [Version {VERSION}]\r\nMicrosoft Windows [Version {}]\r\n", windows_version()));
     }
     // A window that is typed into reads the user's own start-up file, a line at a time, as if typed:
     // the place for aliases that are to outlive the window. /D leaves it out, like AutoRun.
@@ -499,8 +497,14 @@ fn run() -> i32 {
         && get_env("CMDRS_PLAIN").is_none()
         && io::is_console(io::stdin())
         && io::is_console(io::stdout());
-    if sh.fancy && dress::greets() {
-        io::out(&dress::welcome_text());
+    if sh.fancy {
+        unsafe { SetConsoleTitleW(w("cmd-rs").as_ptr()) };
+        io::out(&format!("cmd-rs {VERSION}  |  Windows {}\r\n", windows_version()));
+        if dress::greets() {
+            io::out(&dress::welcome_text());
+        }
+    } else if start.command.is_none() {
+        io::out(&format!("cmd-rs [Version {VERSION}]\r\nMicrosoft Windows [Version {}]\r\n", windows_version()));
     }
     if start.command.is_none() && !start.no_autorun && sh.bridge_mode >= 1 && io::is_console(io::stdin()) {
         if let Some(text) =

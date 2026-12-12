@@ -540,7 +540,7 @@ impl Editor {
         self.colour = crate::dress::colour();
         self.known.clear();
         self.aliases = crate::unix::alias_list(sh).into_iter().filter_map(|e| e.split_once('=').map(|x| x.0.to_string())).collect();
-        self.origin = Editor::place().map_or(0, |p| p.0);
+        let mut width = Editor::place().map_or(80, |p| p.1);
         let mut line: Vec<char> = Vec::new();
         let mut at = 0usize;
         // walking through history: which line is shown, and what had been typed before the walk began
@@ -555,6 +555,14 @@ impl Editor {
                     None => return Input::Eof,
                 },
             };
+            // Terminal hosts can resize/reflow the buffer while ReadConsoleInput
+            // waits. Never apply a cell offset from the old width to a new row.
+            if let Some((here, current_width)) = Editor::place() {
+                if line.is_empty() || current_width != width {
+                    self.origin = here - cells(&line[..at].iter().collect::<String>()) as i64;
+                    width = current_width;
+                }
+            }
             let text: String = line.iter().collect();
             let word_left = |line: &[char], mut k: usize| {
                 while k > 0 && line[k - 1] == ' ' {

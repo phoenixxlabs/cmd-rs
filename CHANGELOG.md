@@ -1,5 +1,12 @@
 # Changes
 
+## 0.2.2
+
+- Add PhoenixxLabs Setup with Start menu launchers, an optional desktop shortcut, a Windows Terminal profile, wt-rs integration and a getting started guide.
+- Offer a reversible per-account ComSpec setting. Leave Windows system files in place.
+- Recalculate the input position after a terminal resize and give long prompts room for commands.
+- Compact the welcome screen and show example commands.
+
 ## 0.2.1
 
 - Ask before installing an available shell update. Enter declines, and redirected input or output only checks.

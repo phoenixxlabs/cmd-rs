@@ -34,6 +34,7 @@ dressed('plain', ['echo hi\r'], ['SB>echo hi'], unwanted=['Welcome back', USER +
 dressed('motd-command', ['cls\r', 'motd\r'], ['Welcome back', 'again and again'], files={'.cmdrs_motd': 'again and again\n'})
 
 # the prompt
+dressed('resize-first-key', [(None, 90), 'echo aligned\r'], ['SB> echo aligned'])
 dressed('prompt', ['echo hi\r'], [f'{USER}@{HOST}:SB> echo hi'])
 dressed('prompt-home', ['cd ~\r', 'echo hi\r'], [f'{USER}@{HOST}:~> echo hi'])
 dressed('prompt-branch', ['echo hi\r'], ['SB (feature-x)> echo hi'], setup={'.git/HEAD': 'ref: refs/heads/feature-x\n'})

@@ -185,16 +185,28 @@ pub fn prompt(sh: &Shell) -> Option<String> {
     let (user, host) = (get_env("USERNAME").unwrap_or_default(), get_env("COMPUTERNAME").unwrap_or_default());
     let dir = short(&cwd());
     let branch = branch(&cwd()).map(|b| format!(" ({b})")).unwrap_or_default();
+    let width = console_width();
+    let prefix = crate::complete::cells(&format!("{user}@{host}:{dir}{branch}"));
+    let br = if prefix + 2 + 20 > width { "\r\n" } else { "" };
     Some(if colour() {
         let mark = if sh.errorlevel == 0 { "" } else { "\x1b[31m" };
-        format!("\x1b[1;32m{user}@{host}\x1b[0m:\x1b[1;34m{dir}\x1b[0m\x1b[33m{branch}\x1b[0m{mark}>\x1b[0m ")
+        format!("\x1b[1;32m{user}@{host}\x1b[0m:\x1b[1;34m{dir}\x1b[0m\x1b[33m{branch}\x1b[0m{br}{mark}>\x1b[0m ")
     } else {
-        format!("{user}@{host}:{dir}{branch}> ")
+        format!("{user}@{host}:{dir}{branch}{br}> ")
     })
 }
 
+fn console_width() -> usize {
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    if unsafe { GetConsoleScreenBufferInfo(io::stdout(), &mut info) } != 0 && info.dwSize.x > 0 {
+        info.dwSize.x as usize
+    } else {
+        80
+    }
+}
+
 fn amount(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = bytes as f64;
     let mut k = 0;
     while v >= 1024.0 && k < 4 {
@@ -233,7 +245,7 @@ pub fn welcome_text() -> String {
     unsafe { GlobalMemoryStatusEx(&mut memory) };
     let used = memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys);
     let percent = |part: u64, whole: u64| if whole == 0 { 0 } else { (part as f64 * 100.0 / whole as f64).round() as u64 };
-    let mut facts = vec![("Up", up), ("Memory", format!("{}% of {}", percent(used, memory.ullTotalPhys), amount(memory.ullTotalPhys)))];
+    let mut facts = vec![("Uptime", up), ("Memory", format!("{}% of {}", percent(used, memory.ullTotalPhys), amount(memory.ullTotalPhys)))];
     let dir = cwd();
     if dir.as_bytes().get(1) == Some(&b':') {
         let root = format!("{}\\", &dir[..2]);
@@ -242,15 +254,21 @@ pub fn welcome_text() -> String {
             facts.push(("Disk", format!("{} {}% of {}", &dir[..2], percent(total - free, total), amount(total))));
         }
     }
-    for pair in facts.chunks(2) {
-        let mut line = String::from(" ");
-        for (name, value) in pair {
-            line.push_str(&format!(" {key}{name:<8}{off}{value:<26}"));
+    let single = facts.iter().map(|(k, v)| k.len() + v.len() + 4).sum::<usize>() < console_width();
+    for (i, (name, value)) in facts.iter().enumerate() {
+        if single {
+            if i != 0 {
+                text.push_str("   ");
+            }
+            text.push_str(&format!("{key}{name}{off} {value}"));
+        } else {
+            text.push_str(&format!("{key}{name:<8}{off}{value}\r\n"));
         }
-        text.push_str(line.trim_end());
+    }
+    if single {
         text.push_str("\r\n");
     }
-    text.push_str(&format!("\r\n{dim}\"man\" lists the Unix commands, \"help\" the Windows ones.{off}\r\n"));
+    text.push_str(&format!("\r\n{dim}Try  ls -l    Help  man grep    Updates  update self --check{off}\r\n"));
     if let Some(own) = home_file(".cmdrs_motd").and_then(|f| io::read_file(&f).ok()) {
         let own = String::from_utf8_lossy(&own);
         let own = own.trim_start_matches('\u{feff}').trim_end();
@@ -291,9 +309,9 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(amount(512), "512 B");
-        assert_eq!(amount(1536), "1.5 KB");
-        assert_eq!(amount(34 << 30), "34.0 GB");
-        assert_eq!(amount(2000u64 << 30), "2.0 TB");
+        assert_eq!(amount(1536), "1.5 KiB");
+        assert_eq!(amount(34 << 30), "34.0 GiB");
+        assert_eq!(amount(2000u64 << 30), "2.0 TiB");
     }
 
     #[test]

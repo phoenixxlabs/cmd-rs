@@ -10,7 +10,7 @@ class Probe {
             File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("RELEASE_FIXTURE"), "attempted"), "yes");
             return 1;
         }
-        Console.WriteLine("cmd-rs 0.2.1 " + (name == "cmd-rs-x64.exe" ? "x86_64" : "x86"));
+        Console.WriteLine("cmd-rs 0.2.2 " + (name == "cmd-rs-x64.exe" ? "x86_64" : "x86"));
         return 0;
     }
 }

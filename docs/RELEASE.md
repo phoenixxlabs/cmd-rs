@@ -12,6 +12,7 @@ credentials and deployment notes. Check both executable files for build paths.
 
 ## Build and package
 
+Install NSIS 3 (or set `MAKENSIS` to its executable) and the .NET Framework 4.8 build tools.
 Run the following commands in a disposable Windows build environment.
 
 ```powershell
@@ -22,7 +23,7 @@ $package = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Js
 
 The build remaps local source paths. Packaging checks the Cargo and manifest
 versions, dependency notices, executable version and processor architecture.
-It writes `cmd-rs-x64.exe`, `cmd-rs-x86.exe` and `SHA256SUMS` to `dist`.
+It writes `cmd-rs-setup.exe`, `cmd-rs-x64.exe`, `cmd-rs-x86.exe` and `SHA256SUMS` to `dist`.
 Use `.\scripts\measure-memory.ps1 -Executable .\dist\cmd-rs-x64.exe` for an
 optional local comparison with Microsoft CMD. Record the machine configuration
 and workload with any measurements.
@@ -32,6 +33,7 @@ and workload with any measurements.
 Push a version tag only for a reviewed commit. The release workflow builds a
 **draft**. Review its files and notes, including the two Required Notice lines
 from [LICENSE](../LICENSE). Verify the SHA-256 digest and size of each executable.
+Check the Setup options, review screen, home directory, shortcuts, profile JSON and removal in a disposable Windows account. Confirm that a custom user ComSpec survives setup and removal.
 Download both builds in a test VM and check interactive startup, batch exit codes,
 updates from the preceding version and recovery after an interrupted download.
 
@@ -51,7 +53,7 @@ After a public release, compare the live manifest with the GitHub asset digests.
 ## Offline update tests
 
 [The update harness](../tests/self_update.py) uses a controlled fixture for the
-0.1.99 to 0.2.1 transition. The fixture directory contains `seed` and `release`
+0.1.99 to 0.2.2 transition. The fixture directory contains `seed` and `release`
 subfolders with both architecture-specific builds. Compile
 [release_fixture.cs](../tests/release_fixture.cs) as `GitHub CLI/gh.exe` and
 [release_probe.cs](../tests/release_probe.cs) as `probe.exe` inside that
