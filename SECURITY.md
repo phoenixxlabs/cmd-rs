@@ -21,7 +21,8 @@ credentials, full environment listings, command histories and private scripts.
   and startup commands before running them. Use `/d` to skip AutoRun.
 - Interactive history may contain sensitive arguments. See [local files](docs/FILE-FORMATS.md).
 - Only an explicit self-update installs a new build. Release checks trust the
-  GitHub project and its publishers. SHA-256 verifies the downloaded bytes.
+  GitHub project, its publishers and the PhoenixxLabs CDN when used as a fallback.
+  SHA-256 verifies the downloaded bytes against the selected metadata.
   See [release checks](docs/RELEASE.md) and [recovery](docs/GUIDE.md#recover-a-previous-version).
 - Keep Windows system files intact. For isolated trials, use a private
   executable and a temporary session as described in [Windows compatibility](docs/WINDOWS.md).

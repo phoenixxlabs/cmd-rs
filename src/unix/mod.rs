@@ -1051,7 +1051,7 @@ cmds! { COMMANDS:
     "uniq" => text::uniq, "uniq [-c] [-d] [-u] [-i] [-f fields] [-s chars] [-w chars] [input [output]]\r\nDrops repeated neighbouring lines.";
     "unset" => sys::unset, "unset name...\r\nRemoves environment variables.";
     "unzip" => sys::unzip, "unzip [-l] archive [-d folder]\r\nExtracts a zip file (through tar).";
-    "update" => maintenance::run, "update [all|windows|apps|store|games] | update self [--check]\r\nChecks Windows, WinGet applications, Store matches and Steam flags without installing them.\r\nOnly update self installs cmd-rs. Add --check to preview. The new version starts in the next shell.\r\nExit 1 indicates a failed or incomplete operation, 2 invalid arguments.";
+    "update" => maintenance::run, "update [all|windows|apps|store|games] | update self [--check]\r\nChecks Windows, WinGet applications, Store matches and Steam flags without installing them.\r\nUpdate self checks GitHub or the PhoenixxLabs CDN. Type Y to install, or press Enter to decline.\r\nUse --check for a preview only. The new version starts in the next shell.\r\nExit 1 indicates a failed or incomplete operation, 2 invalid arguments.";
     "uptime" => sys::uptime, "uptime [-p] [-s]\r\nHow long the system has been running.";
     "vi" => sys::editor, "vi [file]\r\nOpens the file in Notepad.";
     "vim" => sys::editor, "vim [file]\r\nOpens the file in Notepad.";

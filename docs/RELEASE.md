@@ -40,15 +40,27 @@ Publish a stable release as latest when the tests are complete. Confirm that
 the published build reports itself current. Avoid replacing assets on an existing
 version. Ship a new version for a correction.
 
+## Public mirror
+
+The PhoenixxLabs server polls GitHub's public latest release every five minutes.
+There is no CDN upload job or deployment credential in this repository.
+The sync checks both architectures and their GitHub digests before advancing
+`https://cdn.phoenixxlabs.com/cmd-rs/latest.json`. Private releases stay on GitHub.
+After a public release, compare the live manifest with the GitHub asset digests.
+
 ## Offline update tests
 
 [The update harness](../tests/self_update.py) uses a controlled fixture for the
-0.1.99 to 0.2.0 transition. The fixture directory contains `seed` and `release`
+0.1.99 to 0.2.1 transition. The fixture directory contains `seed` and `release`
 subfolders with both architecture-specific builds. Compile
 [release_fixture.cs](../tests/release_fixture.cs) as `GitHub CLI/gh.exe` and
 [release_probe.cs](../tests/release_probe.cs) as `probe.exe` inside that
 directory. Use the Windows .NET Framework C# compiler. Keep the test directory
 outside Windows and separate from the real GitHub CLI installation.
+
+Copy `src/unix/update.ps1` into the fixture root and keep `tests/console/conpty.py`
+alongside the tests. Run `python tests/update_cdn.py PATH_TO_FIXTURE` to simulate
+the two transports without contacting either service.
 
 Run `python tests/self_update.py PATH_TO_FIXTURE` in a disposable guest. The
 fixture exercises failures and rollback without GitHub credentials. Test the

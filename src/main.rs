@@ -50,7 +50,8 @@ diff less ps top kill env date and some eighty more. \"man name\" or \"name --he
 describes one. CMDRS_BRIDGE=0 turns all of this off.
 
 Use update to check Windows, apps, the Store and Steam. See man update.
-Use update self --check to preview a cmd-rs update, or update self to install.
+Use update self --check to preview a cmd-rs update, or update self to review
+and confirm it. Press Enter to decline. Only an interactive prompt can install.
 The standalone form cmd-rs.exe --self-update [--check] also works in strict mode.
 Other utilities include sysinfo, battery and restartneeded.
 

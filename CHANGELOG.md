@@ -1,6 +1,9 @@
 # Changes
 
-## Unreleased
+## 0.2.1
+
+- Ask before installing an available shell update. Enter declines, and redirected input or output only checks.
+- Fall back to the PhoenixxLabs CDN for public releases when GitHub is unavailable.
 
 - Add a contributor guide, security policy, issue forms and release checks for both Windows architectures.
 - Align alternate stream sizes in `dir /r` with the local date and time format.

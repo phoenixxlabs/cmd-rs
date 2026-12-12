@@ -70,11 +70,16 @@ to complete a path. Use `cmd-rs.exe /d /c build.cmd` to run a batch file and exi
 
 ## Updates
 
-Run **`update self`** to install the latest stable cmd-rs release. Open a new
-shell for the new version. Your current shell keeps running. A copy of the old
+Run **`update self`** to check GitHub for the latest stable release, with the
+PhoenixxLabs CDN as a fallback. From 0.2.1, review the version and source, then
+type **Y** to install or press **Enter** to decline. Use `update self --check`
+for a read-only check on any version with the updater. In 0.2.0, `update self`
+installs immediately if a newer version is available.
+
+Open a new shell for the new version. Your current shell keeps running. A copy of the old
 executable stays beside the new one for [recovery](docs/GUIDE.md#recover-a-previous-version).
 
-Private releases require repository access and a signed-in GitHub CLI.
+The CDN mirrors public releases only. Private releases require repository access and a signed-in GitHub CLI.
 Running `update` alone checks Windows, applications and games without installing anything.
 
 ## Compatibility

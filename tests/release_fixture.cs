@@ -12,7 +12,7 @@ class ReleaseFixture {
             return 0;
         }
         if (args.Length != 9 || args[0] != "release" || args[1] != "download" ||
-            args[2] != "v0.2.0" || args[3] != "--repo" || args[4] != "github.com/phoenixxlabs/cmd-rs" ||
+            args[2] != "v0.2.1" || args[3] != "--repo" || args[4] != "github.com/phoenixxlabs/cmd-rs" ||
             args[5] != "--pattern" || args[7] != "--dir") return 3;
         File.WriteAllText(Path.Combine(dir, "requested"), args[6]);
         if (!File.Exists(Path.Combine(dir, "asset"))) return 4;

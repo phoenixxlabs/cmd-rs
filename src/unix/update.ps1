@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $repo = 'phoenixxlabs/cmd-rs'
+$cdn = 'https://cdn.phoenixxlabs.com/cmd-rs'
+$source = 'GitHub'
 $lock = $null
 $stage = $null
 $file = $null
@@ -13,13 +15,22 @@ function Read-Release {
     if ($gh) {
         try {
             $data = & $gh api --hostname github.com "repos/$repo/releases/latest" 2>$null
-            if ($LASTEXITCODE -eq 0) { return ($data -join [Environment]::NewLine | ConvertFrom-Json) }
+            if ($LASTEXITCODE -eq 0) {
+                $result = $data -join [Environment]::NewLine | ConvertFrom-Json
+                $script:source = 'GitHub CLI'
+                return $result
+            }
         } catch {}
     }
     try {
-        return Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -TimeoutSec 30
+        return Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -TimeoutSec 15
     } catch {
-        throw 'No accessible release. Check your connection and GitHub CLI sign-in for private releases.'
+        try {
+            $script:source = 'PhoenixxLabs CDN'
+            return Invoke-RestMethod "$cdn/latest.json" -TimeoutSec 15 -MaximumRedirection 0
+        } catch {
+            throw 'No accessible release on GitHub or the PhoenixxLabs CDN. Private releases require GitHub CLI sign-in.'
+        }
     }
 }
 
@@ -74,7 +85,7 @@ try {
     }
     $next = [version]$tag.Substring(1)
     if ($next -le $current) {
-        "cmd-rs $current ($arch) is up to date."
+        "cmd-rs $current ($arch) is up to date. Source: $source."
         return
     }
     $assets = @($release.assets | Where-Object { $_.name -ceq $name })
@@ -82,8 +93,18 @@ try {
         $assets[0].size -lt 1 -or $assets[0].size -gt 67108864) {
         throw 'Missing or invalid release asset or SHA-256 digest.'
     }
-    "cmd-rs $current -> $next ($arch)"
+    "cmd-rs $current -> $next ($arch) via $source"
     if ($env:CMDRS_UPDATE_CHECK -eq '1') { return }
+    if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        'No interactive console. Run update self at a prompt to install.'
+        return
+    }
+    [Console]::Write("Install cmd-rs $next now? [y/N] ")
+    $answer = [Console]::ReadLine()
+    if (!$answer -or $answer.Trim() -notin 'y','yes') {
+        'Update declined. No changes made.'
+        return
+    }
 
     # Keep the directory, staging file and backup on one volume. The lock is
     # released by Windows even when the updating process is interrupted.
@@ -93,11 +114,21 @@ try {
     $stage = [IO.Path]::Combine($parent, '.cmd-rs-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($stage)
     $file = [IO.Path]::Combine($stage, $name)
-    if ($gh) {
-        & $gh release download $tag --repo "github.com/$repo" --pattern $name --dir $stage
-        if ($LASTEXITCODE) { throw 'Release download failed.' }
-    } else {
-        Invoke-WebRequest "https://github.com/$repo/releases/download/$tag/$name" -UseBasicParsing -OutFile $file -TimeoutSec 120
+    # Use only fixed origins. A fallback must still match the displayed
+    # release's size and digest, even if the other service has moved on.
+    try {
+        if ($source -eq 'GitHub CLI') {
+            & $gh release download $tag --repo "github.com/$repo" --pattern $name --dir $stage
+            if ($LASTEXITCODE) { throw 'Release download failed.' }
+        } elseif ($source -eq 'PhoenixxLabs CDN') {
+            Invoke-WebRequest "$cdn/$next/$name" -UseBasicParsing -OutFile $file -TimeoutSec 120 -MaximumRedirection 0
+        } else {
+            Invoke-WebRequest "https://github.com/$repo/releases/download/$tag/$name" -UseBasicParsing -OutFile $file -TimeoutSec 120
+        }
+    } catch {
+        if ($source -eq 'PhoenixxLabs CDN') { throw 'CDN download failed. Retry later.' }
+        if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+        Invoke-WebRequest "$cdn/$next/$name" -UseBasicParsing -OutFile $file -TimeoutSec 120 -MaximumRedirection 0
     }
     if ((Get-Item -LiteralPath $file).Length -ne $assets[0].size -or
         (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $assets[0].digest.Substring(7)) {

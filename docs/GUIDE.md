@@ -17,7 +17,7 @@ Use `CMDRS_BRIDGE=2` if you also want enhanced path handling in batch files.
 | Command | Effect |
 | --- | --- |
 | `update self --check` | Show whether a newer stable cmd-rs release is available. |
-| `update self` | Check, download, validate and install the appropriate build. |
+| `update self` | Show the available version and ask before installing (0.2.1 and later). |
 | `update` | Check Windows Update, WinGet, Store matches and local Steam flags. |
 | `update windows`, `update apps`, `update store`, `update games` | Check one source without installing updates. |
 
@@ -26,11 +26,18 @@ including when another program named update is on PATH. Append `--check` to prev
 For a private session, update the original executable and start a new session.
 The updater refuses Windows system paths and temporary session copies.
 
+For version 0.2.0, use `update self --check` first. Its install command does
+not ask again. Starting with 0.2.1, only `y` or `yes` at the confirmation
+prompt installs the new build. Enter, any other reply and redirected input or
+output leave the executable alone.
+
 Private downloads need GitHub CLI installed in its standard Program Files folder
-and authenticated with access to this repository. The updater uses release metadata
-and assets from GitHub. It never asks for a token. A missing digest, download
+and authenticated with access to this repository. The updater tries GitHub first.
+If GitHub is unavailable it checks the public PhoenixxLabs CDN mirror. A fallback
+download must match the size and SHA-256 from the selected release. The updater
+never asks for a token. A missing digest, download
 failure, unexpected version or mismatched architecture stops the update.
-The SHA-256 check trusts GitHub and the release publisher.
+The SHA-256 check trusts the selected metadata service and the release publisher.
 
 The updater stages the executable on the same volume, checks that it can start,
 then uses Windows file replacement and verifies the installed version. If the

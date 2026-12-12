@@ -237,7 +237,13 @@ pub(crate) fn update_self(check_only: bool) -> i32 {
             .env("CMDRS_UPDATE_CHECK", if check_only { "1" } else { "0" })
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
             .arg(include_str!("update.ps1"));
-        check(ps, 240)
+        // The updater needs live console input and output for confirmation.
+        // Keep the bounded, redirected provider checks separate.
+        let status = ps.status().map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("Update did not complete.".into());
+        }
+        Ok(())
     })();
     match result {
         Ok(()) => 0,
