@@ -36,7 +36,56 @@ fn embed_icon(path: &str) {
         group.extend(id.to_le_bytes());
     }
     resource(&mut res, 14, 1, &group);
+    resource(&mut res, 16, 1, &version_info("cmd-rs"));
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icon.res");
     std::fs::write(&output, res).expect("write icon resources");
     println!("cargo:rustc-link-arg={}", output.display());
+}
+
+// Version resources use byte lengths for binary data and UTF-16 code units
+// for strings. Every value and nested block starts on a DWORD boundary.
+fn version_info(name: &str) -> Vec<u8> {
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+    fn block(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+        let len = if text { value.len() / 2 } else { value.len() };
+        let mut out = vec![0, 0];
+        out.extend(u16::try_from(len).unwrap().to_le_bytes());
+        out.extend(u16::from(text).to_le_bytes());
+        out.extend(wide(key));
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend(value);
+        for child in children {
+            out.resize(out.len().next_multiple_of(4), 0);
+            out.extend(child);
+        }
+        let total = u16::try_from(out.len()).unwrap();
+        out[..2].copy_from_slice(&total.to_le_bytes());
+        out
+    }
+
+    let package = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let component = |s: &str| u32::from(s.parse::<u16>().unwrap());
+    let high = component(env!("CARGO_PKG_VERSION_MAJOR")) << 16 | component(env!("CARGO_PKG_VERSION_MINOR"));
+    let low = component(env!("CARGO_PKG_VERSION_PATCH")) << 16;
+    let fixed: Vec<_> =
+        [0xfeef04bd, 0x10000, high, low, high, low, 0x3f, 0, 0x40004, 1, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
+    let filename = format!("{package}.exe");
+    let fields = [
+        ("CompanyName", "PhoenixxLabs"),
+        ("FileDescription", name),
+        ("FileVersion", version),
+        ("InternalName", package),
+        ("OriginalFilename", &filename),
+        ("ProductName", name),
+        ("ProductVersion", version),
+    ]
+    .map(|(key, s)| block(key, true, &wide(s), &[]));
+    let table = block("040904B0", true, &[], &fields);
+    let strings = block("StringFileInfo", true, &[], &[table]);
+    let translation = block("Translation", false, &[9, 4, 0xb0, 4], &[]);
+    let vars = block("VarFileInfo", true, &[], &[translation]);
+    block("VS_VERSION_INFO", false, &fixed, &[strings, vars])
 }
