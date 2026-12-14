@@ -116,7 +116,7 @@ pub fn wants_help(args: &str) -> bool {
     args.split([' ', '\t']).any(|t| t.starts_with("/?"))
 }
 
-pub fn control_help(name: &str, tail: &str, ext: bool) -> bool {
+pub fn control_help(name: &str, tail: &str, ext: bool, rich: bool) -> bool {
     let keyword = name.strip_suffix("/?").unwrap_or(name);
     if keyword == name && !tail.trim_start_matches(is_delim).starts_with("/?") {
         return false;
@@ -129,18 +129,19 @@ pub fn control_help(name: &str, tail: &str, ext: bool) -> bool {
         return false;
     };
     match help::localized(key, ext) {
-        Some(text) => out(&text),
-        None => outln(fallback),
+        Some(text) => crate::terminal::windows_help(key, &text, false, rich),
+        None => crate::terminal::windows_help(key, fallback, true, rich),
     }
     true
 }
 
 pub fn run(sh: &mut Shell, cmd: &Cmd, args: &str) -> i32 {
     if wants_help(args) {
+        let rich = sh.fancy && sh.interactive && sh.batch.is_empty();
         if let Some(text) = help::localized(cmd.name, sh.ext) {
-            out(&text);
+            crate::terminal::windows_help(cmd.name, &text, false, rich);
         } else {
-            outln(cmd.help);
+            crate::terminal::windows_help(cmd.name, cmd.help, true, rich);
         }
         // The help dispatch result drives && and || without changing the
         // saved ERRORLEVEL. REM, IF and FOR use the parser's success path.

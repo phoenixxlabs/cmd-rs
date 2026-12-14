@@ -4,6 +4,7 @@
 use super::files::Accounts;
 use super::regex::Regex;
 use super::*;
+use crate::terminal::{self, Grid, Palette};
 use std::ffi::c_void;
 
 /// The first word of a command tail and everything after it, both as written: for the commands that run
@@ -376,14 +377,23 @@ pub fn top(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     if live {
         io::out("\x1b[?1049h\x1b[?25l");
     }
+    let palette = Palette::new(live && crate::dress::colour());
     let mut done = 0;
     let mut r = 0;
     'looks: loop {
         if live {
             let glance = watch.look(io::console_height().saturating_sub(8).max(1), io::console_width().saturating_sub(1).max(20));
             let mut frame = String::from("\x1b[H");
-            for line in &glance.lines {
+            for (i, line) in glance.lines.iter().enumerate() {
+                if i == 0 {
+                    frame.push_str(palette.bold);
+                } else if i == 6 {
+                    frame.push_str(palette.accent);
+                }
                 frame.push_str(line);
+                if i == 0 || i == 6 {
+                    frame.push_str(palette.off);
+                }
                 frame.push_str("\x1b[K\r\n");
             }
             frame.push_str("\x1b[J");
@@ -581,8 +591,8 @@ pub fn ps(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let mut out = Out::new();
     let limit = if out.console && !wide { io::console_width().saturating_sub(1).max(20) } else { usize::MAX };
     let emit = |out: &mut Out, line: String| {
-        if line.chars().count() > limit {
-            out.line(&line.chars().take(limit).collect::<String>());
+        if limit != usize::MAX && terminal::width(&line) > limit {
+            out.line(&terminal::fit(&line, limit));
         } else {
             out.line(&line);
         }
@@ -596,7 +606,12 @@ pub fn ps(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     } else {
         "    PID TTY          TIME CMD"
     };
-    emit(&mut out, header.to_string());
+    let pal = Palette::new(out.colours());
+    if pal.accent.is_empty() {
+        emit(&mut out, header.to_string());
+    } else {
+        out.line(&format!("{}{}{}", pal.accent, &header[..header.len().min(limit)], pal.off));
+    }
     for p in &list {
         if out.stop() {
             break;
@@ -788,7 +803,7 @@ pub fn kill(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         }
     }
     if pids.is_empty() && r == 0 {
-        io::errln("kill: usage: kill [-s signal | -signal] pid...");
+        terminal::diagnostic("kill", "usage: kill [-s signal | -signal] pid...");
         return 2;
     }
     for pid in pids {
@@ -844,7 +859,7 @@ fn newest_or_oldest(mut found: Vec<Proc>, o: &Opts) -> Vec<Proc> {
 pub fn pgrep(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let o = options!(cmd, tail, &["d", "delimiter", "P", "parent"], Numbers::Flags);
     let [pattern] = o.args.as_slice() else {
-        io::errln("pgrep: usage: pgrep [-l] [-a] [-x] [-f] [-c] [-n] [-o] pattern");
+        terminal::diagnostic("pgrep", "usage: pgrep [-l] [-a] [-x] [-f] [-c] [-n] [-o] pattern");
         return 2;
     };
     let mut found = match pick(&pattern.text, o.any(&["x", "exact"]), o.any(&["f", "full"]), false) {
@@ -883,7 +898,10 @@ pub fn pgrep(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 pub fn killall(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let o = options!(cmd, tail, &["s", "signal", "P", "parent"], Numbers::Flags);
     if o.args.is_empty() {
-        io::errln(&format!("{cmd}: usage: {cmd} {}", if cmd == "pkill" { "[-x] [-f] [-n] [-o] pattern" } else { "[-v] [-q] name..." }));
+        terminal::diagnostic(
+            cmd,
+            &format!("usage: {cmd} {}", if cmd == "pkill" { "[-x] [-f] [-n] [-o] pattern" } else { "[-v] [-q] name..." }),
+        );
         return 2;
     }
     let (verbose, quiet) = (o.any(&["v", "verbose", "e", "echo"]), o.any(&["q", "quiet"]));
@@ -1238,6 +1256,41 @@ pub fn free(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         0
     };
     let mut out = Out::new();
+    if terminal::styled() {
+        let used = m.ullTotalPhys - m.ullAvailPhys;
+        let free = m.ullAvailPhys - cache;
+        let mut rows = vec![
+            vec!["Mem:".into(), show(m.ullTotalPhys), show(used), show(free), show(0), show(cache), show(m.ullAvailPhys)],
+            vec!["Swap:".into(), show(swap), show(swap_used), show(swap.saturating_sub(swap_used))],
+        ];
+        if o.any(&["t", "total"]) {
+            rows.push(vec![
+                "Combined".into(),
+                show(m.ullTotalPhys + swap),
+                show(used + swap_used),
+                show(free + swap.saturating_sub(swap_used)),
+            ]);
+        }
+        let title = if human_sizes {
+            "Memory"
+        } else {
+            match unit {
+                1 => "Memory (bytes)",
+                1048576 => "Memory (MiB)",
+                1073741824 => "Memory (GiB)",
+                _ => "Memory (KiB)",
+            }
+        };
+        Grid {
+            title,
+            labels: &["", "Total", "Used", "Free", "Shared", "Buff/cache", "Available"],
+            numeric: &[1, 2, 3, 4, 5, 6],
+            accent: 2,
+            usage: None,
+        }
+        .render(&mut out, &rows);
+        return 0;
+    }
     out.line(&format!("{:<7} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}", "", "total", "used", "free", "shared", "buff/cache", "available"));
     out.line(&format!(
         "{:<7} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}",
@@ -1396,7 +1449,8 @@ pub fn time(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         let line = |label: &str, ms: u64| format!("{label} {}.{:02}", ms / 1000, ms % 1000 / 10);
         io::errln(&format!("{}\r\n{}\r\n{}", line("real", ms), line("user", user), line("sys", sys)));
     } else {
-        let line = |label: &str, ms: u64| format!("{label}\t{}m{}.{:03}s", ms / 60_000, ms / 1000 % 60, ms % 1000);
+        let p = Palette::new(terminal::enabled(io::stderr()));
+        let line = |label: &str, ms: u64| format!("{}{label}{}\t{}m{}.{:03}s", p.accent, p.off, ms / 60_000, ms / 1000 % 60, ms % 1000);
         io::errln(&format!("\r\n{}\r\n{}\r\n{}", line("real", ms), line("user", user), line("sys", sys)));
     }
     r
@@ -1736,8 +1790,10 @@ pub fn watch(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             let left = format!("Every {seconds:.1}s: {shown}");
             let right = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
             let width = if console { io::console_width().saturating_sub(1) } else { 79 };
-            let gap = width.saturating_sub(left.chars().count() + right.len()).max(2);
-            io::outln(&format!("{left}{}{right}\r\n", " ".repeat(gap)));
+            let pal = Palette::new(console && crate::dress::colour());
+            let left = if console { terminal::fit(&left, width.saturating_sub(right.len() + 2)) } else { left };
+            let gap = width.saturating_sub(terminal::width(&left) + right.len()).max(2);
+            io::outln(&format!("{}{left}{}{}{}{right}{}\r\n", pal.accent, pal.off, " ".repeat(gap), pal.muted, pal.off));
         }
         r = run_words(sh, &words);
         if !nap((seconds * 1000.0) as u64) {
@@ -1818,7 +1874,7 @@ pub fn man(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     };
     match lookup(&name.to_ascii_lowercase()) {
         Some(c) => {
-            Out::new().line(&format!("Usage: {}", c.usage));
+            crate::terminal::help(c.usage);
             0
         }
         // the commands Windows has explain themselves
@@ -1939,12 +1995,13 @@ pub fn history(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         Some(Ok(n)) => n,
         Some(Err(_)) => return fail(cmd, &format!("{}: numeric argument required", words[0])),
     };
+    let theme = Palette::new(crate::dress::colour());
     if !sh.history.is_empty() {
         // the editor here keeps the lines itself, and from one window to the next
         let mut out = Out::new();
         let skip = sh.history.len().saturating_sub(count);
         for (i, line) in sh.history.iter().enumerate().skip(skip) {
-            out.line(&format!("{:>5}  {line}", i + 1));
+            out.line(&format!("{}{:>5}{}  {line}", theme.accent, i + 1, theme.off));
         }
         return 0;
     }
@@ -1953,7 +2010,7 @@ pub fn history(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             let mut out = Out::new();
             let skip = lines.len().saturating_sub(count);
             for (i, line) in lines.iter().enumerate().skip(skip) {
-                out.line(&format!("{:>5}  {line}", i + 1));
+                out.line(&format!("{}{:>5}{}  {line}", theme.accent, i + 1, theme.off));
             }
             0
         }

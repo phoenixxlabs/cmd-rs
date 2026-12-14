@@ -3,6 +3,7 @@
 use super::regex::Regex;
 use super::*;
 use crate::builtin::dir::reparse_target;
+use crate::terminal::{self, Grid, Palette};
 use std::cmp::Ordering;
 use std::ffi::c_void;
 
@@ -197,7 +198,7 @@ impl Ls {
         } else {
             ""
         };
-        let width = it.name.chars().count() + mark.len();
+        let width = terminal::width(&it.name) + mark.len();
         if !self.colour {
             return (format!("{}{mark}", it.name), width);
         }
@@ -307,17 +308,37 @@ impl Ls {
                     ]
                 })
                 .collect();
-            let wide = |k: usize| rows.iter().map(|r| r[k].chars().count()).max().unwrap_or(0);
+            let wide = |k: usize| rows.iter().map(|r| terminal::width(&r[k])).max().unwrap_or(0);
             let (w1, w2, w3, w4) = (wide(1), wide(2), wide(3), wide(4));
+            let pal = Palette::new(self.colour && self.out.console);
+            let base = 10 + 1 + w1 + 1 + if self.no_owner { 0 } else { w2 + 1 } + if self.no_group { 0 } else { w3 + 1 } + w4 + 1 + 12 + 1;
+            let compact =
+                self.out.console && terminal::styled() && items.iter().any(|it| base + terminal::width(&it.name) + 1 >= self.width);
             for (it, r) in items.iter().zip(&rows) {
-                let mut line = format!("{} {:>w1$} ", r[0], r[1]);
+                let mut line = format!("{}{} {:>w1$} ", pal.muted, r[0], r[1]);
                 if !self.no_owner {
-                    line.push_str(&format!("{:<w2$} ", r[2]));
+                    line.push_str(&r[2]);
+                    line.extend(std::iter::repeat_n(' ', w2 + 1 - terminal::width(&r[2])));
                 }
                 if !self.no_group {
-                    line.push_str(&format!("{:<w3$} ", r[3]));
+                    line.push_str(&r[3]);
+                    line.extend(std::iter::repeat_n(' ', w3 + 1 - terminal::width(&r[3])));
                 }
-                line.push_str(&format!("{:>w4$} {} {}", r[4], r[5], self.shown(it).0));
+                let name = self.shown(it).0;
+                if compact {
+                    let mut heading = format!("{}{:>w4$}{}  {name}", pal.accent, r[4], pal.off);
+                    if let Some(target) = &it.link {
+                        heading.push_str(&format!(" -> {}", terminal::safe(target)));
+                    }
+                    self.out.line(&heading);
+                    if base.saturating_sub(w4 + 2) >= self.width {
+                        self.out.line(&format!("{}{}", line.trim_end(), pal.off));
+                        line = format!("{}  ", pal.muted);
+                    }
+                    self.out.line(&format!("{line}{}{}", r[5], pal.off));
+                    continue;
+                }
+                line.push_str(&format!("{}{:>w4$}{} {}{} {name}", pal.accent, r[4], pal.muted, r[5], pal.off));
                 if let Some(target) = &it.link {
                     line.push_str(&format!(" -> {target}"));
                 }
@@ -1030,6 +1051,33 @@ pub fn stat_cmd(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 Some(t) => format!("{p} -> {t}"),
                 None => p.clone(),
             };
+            if terminal::styled() {
+                let pal = Palette::new(out.colours());
+                out.line(&format!("\r\n  {}{}{}", pal.bold, terminal::safe(&shown), pal.off));
+                let cols = terminal::columns();
+                for (label, value) in [
+                    ("Type", kind_name.to_string()),
+                    ("Size", format!("{} bytes", e.size)),
+                    ("Storage", format!("{blocks} blocks, 4096 byte I/O block")),
+                    ("Inode", i.index.to_string()),
+                    ("Links", i.links.to_string()),
+                    ("Access", format!("{bits:04o}  {}", mode_text(kind, bits))),
+                    ("Owner", format!("{}  /  {}", i.owner, i.group)),
+                    ("Accessed", full_stamp(e.atime)),
+                    ("Modified", full_stamp(e.mtime)),
+                    ("Changed", full_stamp(change)),
+                    ("Created", full_stamp(e.ctime)),
+                ] {
+                    let value = terminal::safe(&value);
+                    if terminal::width(&value) + 12 > cols {
+                        out.line(&format!("  {}{label}{}", pal.accent, pal.off));
+                        out.line(&format!("    {value}"));
+                    } else {
+                        out.line(&format!("  {}{label:<10}{}{}", pal.accent, pal.off, value));
+                    }
+                }
+                continue;
+            }
             out.line(&format!("  File: {shown}"));
             out.line(&format!("  Size: {:<15} Blocks: {:<10} IO Block: 4096   {kind_name}", e.size, blocks));
             out.line(&format!(" Inode: {:<15} Links: {}", i.index, i.links));
@@ -1098,6 +1146,7 @@ struct Du<'a> {
     apparent: bool,
     /// the size of a cluster on the drive being walked
     cluster: u64,
+    theme: Option<Palette>,
     out: Out,
     r: i32,
 }
@@ -1137,7 +1186,11 @@ impl Du<'_> {
 
     fn show(&mut self, bytes: u64, path: &str) {
         let size = if self.human { human(bytes) } else { bytes.div_ceil(self.unit).to_string() };
-        self.out.line(&format!("{size}\t{path}"));
+        if let Some(p) = self.theme {
+            self.out.line(&format!("  {}{:>11}{}  {}", p.accent, size, p.off, terminal::safe(path)));
+        } else {
+            self.out.line(&format!("{size}\t{path}"));
+        }
     }
 
     /// The bytes of everything under a folder; links to folders are counted as nothing and not entered.
@@ -1206,6 +1259,7 @@ pub fn du(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         human: o.any(&["h", "human-readable"]),
         apparent,
         cluster: 4096,
+        theme: terminal::styled().then(|| Palette::new(crate::dress::colour())),
         out: Out::new(),
         r: 0,
     };
@@ -1237,6 +1291,7 @@ pub fn df(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let (human_sizes, kinds) = (o.any(&["h", "human-readable"]), o.any(&["T", "print-type"]));
     let wanted: Vec<char> = operands(&o.args).iter().filter_map(|p| full_path(p).chars().next()).map(|c| c.to_ascii_uppercase()).collect();
     let mut rows: Vec<Vec<String>> = Vec::new();
+    let styled = terminal::styled();
     let mut head = vec!["Filesystem".to_string()];
     if kinds {
         head.push("Type".to_string());
@@ -1268,15 +1323,40 @@ pub fn df(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         unsafe { GetVolumeInformationW(root.as_ptr(), label.as_mut_ptr(), 64, null_mut(), null_mut(), null_mut(), fs.as_mut_ptr(), 32) };
         let used = total - free;
         let show = |n: u64| if human_sizes { human(n) } else { (n / 1024).to_string() };
-        let percent = if used + avail == 0 { 0 } else { (used * 100).div_ceil(used + avail) };
+        let capacity = used as u128 + avail as u128;
+        let percent = if capacity == 0 {
+            "0%".to_owned()
+        } else if styled {
+            let tenths = (used as u128 * 1000 + capacity / 2) / capacity;
+            if tenths == 1000 && avail > 0 {
+                ">99.9%".to_owned()
+            } else {
+                format!("{}.{}%", tenths / 10, tenths % 10)
+            }
+        } else {
+            format!("{}%", (used as u128 * 100).div_ceil(capacity))
+        };
         let mut row = vec![format!("{letter}:")];
         if kinds {
             row.push(from_w(&fs).to_lowercase());
         }
-        row.extend([show(total), show(used), show(avail), format!("{percent}%"), format!("{letter}:\\")]);
+        row.extend([show(total), show(used), show(avail), percent, format!("{letter}:\\")]);
         rows.push(row);
     }
     let mut out = Out::new();
+    if styled {
+        let labels: Vec<_> = rows[0].iter().map(String::as_str).collect();
+        let k = usize::from(kinds);
+        Grid {
+            title: if human_sizes { "Disk usage" } else { "Disk usage (KiB)" },
+            labels: &labels,
+            numeric: &[k + 1, k + 2, k + 3, k + 4],
+            accent: k + 3,
+            usage: Some(k + 4),
+        }
+        .render(&mut out, &rows[1..]);
+        return 0;
+    }
     let columns = rows[0].len();
     let widths: Vec<usize> = (0..columns).map(|c| rows.iter().map(|r| r[c].len()).max().unwrap_or(0)).collect();
     for row in &rows {

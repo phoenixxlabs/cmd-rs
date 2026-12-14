@@ -27,10 +27,22 @@ jobs:
       - run: cargo test --locked --release --test diff -- --nocapture
       - run: ./scripts/update-notices.ps1 -Check
       - run: ./scripts/build-release.ps1
+      - run: python -B tests/largest.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/largest_watch.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/largest_reuse.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe --stress
+      - run: python -B tests/console/largest_layout.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/console/output.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/largest.py target/i686-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/largest_watch.py target/i686-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/largest_reuse.py target/i686-pc-windows-msvc/release/cmd-rs.exe --stress
+      - run: python -B tests/console/largest_layout.py target/i686-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/console/output.py target/i686-pc-windows-msvc/release/cmd-rs.exe
       - name: Check both release builds
         run: |
           $metadata = cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json
           ./scripts/package-release.ps1 -Tag ("v" + $metadata.packages[0].version)
+      - run: python -B tests/console/recovery.py dist/cmd-rs-x64.exe
+      - run: python -B tests/console/recovery.py dist/cmd-rs-x86.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cmd-rs-windows

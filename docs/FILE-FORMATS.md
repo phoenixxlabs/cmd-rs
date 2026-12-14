@@ -4,9 +4,15 @@
 | --- | --- |
 | `.cmdrs_history` | UTF-8 command history under the user profile. Set `CMDRS_HISTFILE` to choose a different file. The editor loads up to 2,000 recent lines. |
 | `.cmdrs_motd` | Optional text for the interactive welcome message. |
+| `%LOCALAPPDATA%\cmd-rs\recovery\` | Windows DPAPI-protected checkpoints for this user. Contents include the local directory, previous directory, pushd stack and history fingerprints. Version 2 adds an optional tool name and conversation UUID. Version 1 remains readable. Names and timestamps are visible. Keep secrets out of save names. |
 | `%LOCALAPPDATA%\cmd-rs\sessions\` | Private shell copies and generated MSBuild targets. Treat these as a cache and update the original executable. |
 | `*.previous-<version>` | Executable saved during self-update. See [recovery](GUIDE.md#recover-a-previous-version). |
 | `tests/cases/*.bat` | Batch fixtures. A matching `.in` file supplies standard input and `.args` supplies the raw argument tail. |
+
+Close all cmd-rs windows before removing the recovery directory to forget
+all checkpoints. Uninstall leaves these user files in place. Clearing history
+does not delete saved folders, and deleting a checkpoint does not clear the
+separate history file.
 
 ## Release metadata
 

@@ -24,6 +24,7 @@ def clean_env(extra):
     root = os.environ.get('SYSTEMROOT', 'C:/Windows').replace('/', chr(92))
     env['PATH'] = root + chr(92) + 'system32;' + root
     env.update(extra)
+    env.setdefault('CMDRS_RECOVERY', '0')
     return env
 
 def box(setup):

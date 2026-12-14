@@ -5,6 +5,8 @@ Type a command and press Enter. Try these one at a time.
 
   pwd                   Show the current folder
   ls -l                 List its contents with file sizes
+  largest -n 5          Find the five largest files under this folder
+  largest --all         Search fixed local drives
   dir /b                List names using Windows syntax
   man grep              Read help for the built-in search tool
   update self --check   Check for a newer version
@@ -13,6 +15,16 @@ Type a command and press Enter. Try these one at a time.
 
 Use Tab to complete a path, Ctrl+R to search history and Right Arrow to
 accept a suggestion. For all commands, visit https://phoenixxlabs.com/cmd-commands
+
+Resume a closed window
+Open Resume cmd-rs from Start or type session restore in a new enhanced
+window. Use session list for earlier windows. To mark a point yourself,
+type session save work and return with session restore work. Use session
+undo to go back. Recovery restores local folders and history suggestions.
+It never runs old commands or restarts programs. Type man session for help.
+For Claude or Codex, press Right at the restored prompt to fill the
+suggested resume command. Review it and press Enter to run it.
+Use session off to discard this window's automatic checkpoint.
 
 Windows Terminal
 Choose cmd-rs from the profile menu after restarting Windows Terminal.

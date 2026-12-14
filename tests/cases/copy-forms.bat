@@ -38,6 +38,7 @@ call :t copy /n /z /d /l a.txt c.out
 call :t copy /q a.txt c.out
 call :t copy a.txt sub\
 call :t copy a.txt nosuchdir\
+call :t copy a.txt+b.txt nosuchdir\
 call :t copy a.txt nosuchdir\x.out
 call :t copy sub
 call :t copy sub c.out

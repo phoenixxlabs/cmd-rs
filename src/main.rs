@@ -8,8 +8,10 @@ mod edit;
 mod expand;
 mod io;
 mod parse;
+mod recovery;
 mod session;
 mod shell;
+mod terminal;
 mod unix;
 mod win;
 
@@ -54,6 +56,9 @@ Use update self --check to preview a cmd-rs update, or update self to review
 and confirm it. Press Enter to decline. Only an interactive prompt can install.
 The standalone form cmd-rs.exe --self-update [--check] also works in strict mode.
 Other utilities include sysinfo, battery and restartneeded.
+At the enhanced prompt, session restore returns to your last closed session.
+Use session save work for a named checkpoint. See man session.
+Start a new enhanced window with cmd-rs.exe --restore [NAME].
 
 A window that is typed into opens with a welcome, shows a prompt in colour
 (PS1 is understood), colours the command as it is typed, offers the rest of a
@@ -249,7 +254,7 @@ fn parse_switches(sh: &mut Shell, mut rest: &str) -> Start {
     s
 }
 
-fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool) -> i32 {
+fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool, restore: Option<&str>) -> i32 {
     let (hin, hout) = (io::stdin(), io::stdout());
     let console_in = io::is_console(hin);
     let (mut in_mode, mut out_mode) = (0u32, 0u32);
@@ -270,6 +275,14 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool) -> i32 {
     let mut editor = edit::Editor::default();
     if own_keys {
         edit::load(sh);
+        sh.recovery.init();
+    }
+    if let Some(name) = restore {
+        if !own_keys {
+            io::errln("session: --restore requires the enhanced interactive editor");
+            return 1;
+        }
+        sh.errorlevel = recovery::command(sh, "session", &format!("restore {name}"));
     }
     loop {
         unsafe {
@@ -291,6 +304,7 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool) -> i32 {
             io::out(&text);
         }
         let read = if own_keys { editor.read(sh, &mut comp, &shown) } else { complete::read_command(sh, &mut comp, keys) };
+        sh.recovery.begin_line("");
         let (line, eol) = match read {
             Input::Line(l, true) => (l, "\r\n"),
             Input::Lf(l) => (l, "\n"),
@@ -323,6 +337,7 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool) -> i32 {
                 None => line,
             };
             edit::remember(sh, &line);
+            sh.recovery.begin_line(&line);
             edit::expand_alias(sh, &line)
         } else {
             line
@@ -360,6 +375,9 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool) -> i32 {
         if let Some(Unwind::Exit(code)) = sh.unwind {
             return code;
         }
+        if own_keys {
+            recovery::checkpoint(sh, &line);
+        }
         if ended.get() {
             return 0;
         }
@@ -383,6 +401,18 @@ fn run() -> i32 {
             }
         };
     }
+    let restore = if args.first().is_some_and(|s| s == "--restore") {
+        match args.get(1).and_then(|s| s.to_str()) {
+            None if args.len() == 1 => Some(""),
+            Some(name) if args.len() == 2 && recovery::valid_name(name) => Some(name),
+            _ => {
+                io::errln("Usage: cmd-rs.exe --restore [NAME]");
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
     let mut sh = Shell::new();
     let cmdline = sh.cmdline.clone();
     if cmdline.encode_utf16().count() > 8191 {
@@ -396,7 +426,7 @@ fn run() -> i32 {
         sh.delayed = v != 0;
     }
     let switches = after_program(&cmdline, &sh.self_exe);
-    let start = parse_switches(&mut sh, switches);
+    let start = parse_switches(&mut sh, if restore.is_some() { "" } else { switches });
     if start.help {
         io::outln(USAGE);
         return 0;
@@ -532,7 +562,7 @@ fn run() -> i32 {
         None => 9,
     };
     let keys = if start.ctrl_keys { (6, 4) } else { (tab("CompletionChar"), tab("PathCompletionChar")) };
-    interactive(&mut sh, keys, !start.keep || start.command.as_deref().is_some_and(|s| !s.trim().is_empty()))
+    interactive(&mut sh, keys, !start.keep || start.command.as_deref().is_some_and(|s| !s.trim().is_empty()), restore)
 }
 
 fn main() {

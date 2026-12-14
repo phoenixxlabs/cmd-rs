@@ -162,6 +162,7 @@ internal static class Install
                 ((string)Registry.GetValue(@"HKEY_CURRENT_USER\"+Key,"UninstallString","")??"").Trim('"')==Path.Combine(Root,"Uninstall.exe"))
                 Swap(Path.Combine(Root,"Uninstall.exe"),null,undo,backups);
             Shortcut(Path.Combine(Menu,"cmd-rs.lnk"),Shell,"",!remove,undo,backups);
+            Shortcut(Path.Combine(Menu,"Resume cmd-rs.lnk"),Shell,"--restore",!remove,undo,backups);
             Shortcut(Path.Combine(Menu,"Getting started.lnk"),Guide,"",!remove,undo,backups);
             if(desktop || Flag("Desktop"))
                 Shortcut(Path.Combine(Environment.GetFolderPath(Folder.DesktopDirectory,Environment.SpecialFolderOption.DoNotVerify),"cmd-rs.lnk"),

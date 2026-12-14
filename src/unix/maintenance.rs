@@ -289,7 +289,8 @@ pub fn run(_: &mut Shell, cmd: &str, tail: &str) -> i32 {
         if interrupted() {
             return 130;
         }
-        io::outln(&format!("\r\n[{title}]"));
+        let p = crate::terminal::Palette::new(crate::dress::colour());
+        io::outln(&format!("\r\n{}[{title}]{}", p.accent, p.off));
         let result = match source {
             "apps" => winget("winget"),
             "store" => winget("msstore"),
@@ -298,7 +299,7 @@ pub fn run(_: &mut Shell, cmd: &str, tail: &str) -> i32 {
             _ => unreachable!(),
         };
         if let Err(e) = result {
-            io::errln(&format!("update {source}: {e}"));
+            crate::terminal::diagnostic(&format!("update {source}"), &e.to_string());
             failed.push(source);
         }
         if interrupted() {

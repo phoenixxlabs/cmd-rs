@@ -74,6 +74,7 @@ impl Batch {
 }
 
 pub struct Shell {
+    pub(crate) largest_cache: Option<crate::unix::largest::Cache>,
     pub echo: bool,
     pub ext: bool,
     pub delayed: bool,
@@ -96,6 +97,7 @@ pub struct Shell {
     pub fancy: bool,
     /// the lines typed, where the editor here reads them (the console keeps its own otherwise)
     pub history: Vec<String>,
+    pub recovery: crate::recovery::Recovery,
     pub cmdline: String,
     pub prev_dir: Option<String>,
     pub rng: Cell<u32>,
@@ -190,6 +192,7 @@ impl Shell {
         let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
         let attr = if unsafe { GetConsoleScreenBufferInfo(io::stdout(), &mut info) } != 0 { info.wAttributes } else { 7 };
         Shell {
+            largest_cache: None,
             echo: true,
             ext: true,
             delayed: false,
@@ -206,6 +209,7 @@ impl Shell {
             child_times: (0, 0),
             fancy: false,
             history: Vec::new(),
+            recovery: crate::recovery::Recovery::default(),
             cmdline: unsafe { from_wptr(GetCommandLineW()) },
             prev_dir: None,
             rng: Cell::new(seed as u32 ^ unsafe { GetCurrentProcessId() }),
@@ -487,12 +491,19 @@ impl Shell {
             return builtin::change_drive(self, b[0] as char);
         }
         if self.bridge {
+            // session.cmd is also the explicit launcher for /session. Keep that
+            // name available, and reserve the bare word only at our own prompt.
+            if self.fancy && self.interactive && self.batch.is_empty() && name.eq_ignore_ascii_case("session") {
+                if let Some(result) = crate::unix::run(self, name, tail) {
+                    return result;
+                }
+            }
             // find . -name x, sort -n, date +%F: a Windows name given plainly Unix arguments
             if let Some(r) = crate::unix::takes_over(self, name, tail) {
                 return r;
             }
         }
-        if builtin::control_help(name, tail, self.ext) {
+        if builtin::control_help(name, tail, self.ext, self.fancy && self.interactive && self.batch.is_empty()) {
             return 0;
         }
         // COLOR, ASSOC and FTYPE are commands only while command extensions are on
@@ -628,6 +639,7 @@ impl Shell {
             return self.missing_program(name, false);
         };
         let lower = path.to_ascii_lowercase();
+        crate::recovery::before_launch(self, &lower, tail);
         if lower.ends_with(".bat") || lower.ends_with(".cmd") {
             return self.run_batch_file(&path, name, tail);
         }

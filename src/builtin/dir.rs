@@ -42,6 +42,7 @@ struct Totals {
 
 /// Output that can stop for a key at every screenful (`/P`).
 struct Out {
+    palette: crate::terminal::Palette,
     page: usize,
     lines: usize,
     buf: String,
@@ -49,9 +50,15 @@ struct Out {
 }
 
 impl Out {
-    fn new(paged: bool) -> Out {
+    fn new(paged: bool, rich: bool) -> Out {
         let page = if paged && io::is_console(io::stdout()) { io::console_height().saturating_sub(1).max(1) } else { 0 };
-        Out { page, lines: 0, buf: String::with_capacity(4096), failed: false }
+        Out {
+            palette: crate::terminal::Palette::new(rich && crate::dress::colour()),
+            page,
+            lines: 0,
+            buf: String::with_capacity(4096),
+            failed: false,
+        }
     }
     fn put(&mut self, s: &str) {
         if self.page == 0 {
@@ -454,7 +461,7 @@ fn number(n: u64, o: &Opts) -> String {
     }
 }
 
-fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String) {
+fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String, palette: crate::terminal::Palette) {
     let t = local_time(stamp(e, o.time));
     if o.legacy && !o.short {
         let name = shown(if e.short.is_empty() { &e.name } else { &e.short }, o);
@@ -465,9 +472,11 @@ fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String) {
     }
     let date = date_string(&t);
     let time = time_hm(&t);
+    out.push_str(palette.muted);
     out.push_str(&date);
     out.push_str("  ");
     out.push_str(&time);
+    out.push_str(palette.off);
     let path = format!("{dir}{}", e.name);
     let link = if e.attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 && !e.is_dots() { reparse_target(&path) } else { None };
     let tag = match (&link, e.is_dir()) {
@@ -477,18 +486,26 @@ fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String) {
         (None, true) => "<DIR>",
         (None, false) => "",
     };
+    out.push_str(palette.accent);
     if tag.is_empty() {
         out.push_str(&format!(" {:>17} ", number(e.size, o)));
     } else {
         out.push_str(&format!("    {tag:<14} "));
     }
+    out.push_str(palette.off);
     if o.short {
         out.push_str(&format!("{:<12} ", e.short));
     }
     if o.owner {
         out.push_str(&format!("{:<23.23}", owner(&path)));
     }
+    if e.is_dir() {
+        out.push_str(palette.bold);
+    }
     out.push_str(&shown(&e.name, o));
+    if e.is_dir() {
+        out.push_str(palette.off);
+    }
     if let Some((_, target)) = link {
         out.push_str(&format!(" [{target}]"));
     }
@@ -553,7 +570,7 @@ fn list(entries: &[Entry], dir: &str, o: &Opts, out: &mut Out, t: &mut Totals) {
         wide_lines(entries, o, &mut text);
     } else {
         for e in entries {
-            long_line(e, dir, o, &mut text);
+            long_line(e, dir, o, &mut text, out.palette);
             if text.len() > 16 * 1024 {
                 out.put(&text);
                 text.clear();
@@ -680,7 +697,7 @@ pub fn dir(sh: &mut Shell, args: &str) -> i32 {
             None => groups.push((dir, vec![mask])),
         }
     }
-    let mut out = Out::new(o.page);
+    let mut out = Out::new(o.page, sh.fancy && sh.interactive && sh.batch.is_empty() && !o.bare);
     let mut ret = 0;
     let mut volume_shown = String::new();
     // the "Dir(s) ... bytes free" line closes the whole command and belongs to the last folder listed

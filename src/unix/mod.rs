@@ -39,6 +39,7 @@ mod diff;
 mod extra;
 mod files;
 mod grep;
+pub(crate) mod largest;
 pub(crate) mod maintenance;
 mod pager;
 mod sys;
@@ -834,15 +835,7 @@ impl Out {
 
     /// Colours are for a console that understands them, unless NO_COLOR says otherwise.
     pub fn colours(&self) -> bool {
-        if !self.console || get_env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-            return false;
-        }
-        let mut mode = 0u32;
-        unsafe {
-            GetConsoleMode(self.h, &mut mode) != 0
-                && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
-                    || SetConsoleMode(self.h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
-        }
+        self.console && crate::terminal::enabled(self.h)
     }
 }
 
@@ -853,7 +846,7 @@ impl Drop for Out {
 }
 
 pub fn fail(cmd: &str, msg: &str) -> i32 {
-    io::errln(&format!("{cmd}: {msg}"));
+    crate::terminal::diagnostic(cmd, msg);
     1
 }
 
@@ -1003,6 +996,7 @@ cmds! { COMMANDS:
     "kill" => sys::kill, "kill [-s signal | -signal] pid...\r\nEnds processes by number. Plain kill (TERM, and HUP, INT, QUIT) asks a program with a window to close, as its X would; a program with no window is ended. kill -9 (KILL) ends it at once. kill -0 only checks that the process exists.";
     "killall" => sys::killall, "killall [-9] name...\r\nCloses every process with that name: asked first if it has a window, ended at once with -9.";
     "la" => files::ls, "la [file...]\r\nThe same as ls -A.";
+    "largest" => largest::run, "largest [--all | path ...] [-n COUNT] [-j THREADS] [--watch | --reuse] [--plain] [--min SIZE] [--allocated] [-b] [--progress | --quiet] [--mft | --raw]\r\nLists the 10 largest files under the current directory, by logical size.\r\nhelp, -h, -help, --help or /? shows this guide. all, -all or --all scans fixed local drives.\r\nLong options accept one or two dashes. Use largest -- all or largest -- help for literal paths.\r\n-n, --top COUNT sets the result count. -j, --threads COUNT sets workers. -q, --quiet hides progress.\r\nTry largest all -top 5 -min 1G or largest -all -reuse.\r\n--plain prints full paths without the table. Redirected output and -b always use tab-separated rows.\r\n--watch follows changes until Ctrl+C. Use directory roots.\r\n--reuse tracks changes between directory scans in this shell. largest --clear releases it.\r\nFor a fresh scan omit --reuse. Do not combine --reuse with --raw, --mft or --watch.\r\n--allocated ranks by storage allocated to the file instead of its logical length.\r\nUse -b or --bytes for bytes, --min 1G for at least 1 GiB (K/M/G), -n 1-10000, -j 1-32. Skips reparse points.\r\n--raw reads NTFS records directly on fixed drive roots with volume access. Falls back to a directory scan.\r\nWith -b --progress, --stream sends provisional rankings to stderr. CMDRS_LARGEST_NAME filters those scans by literal filename substring.\r\nProgress and timing go to stderr. --mft tries NTFS volume metadata for drive roots and falls back to walking.";
     "less" => pager::less, "less [-N] [-S] [file]\r\nShows text a screen at a time. Space and b page, arrows and j k scroll, g and G jump, / searches, n and N repeat, q quits.";
     "ll" => files::ls, "ll [file...]\r\nThe same as ls -alF.";
     "ln" => files::ln, "ln [-s] [-f] target link\r\nMakes a hard link, or a symbolic link with -s.";
@@ -1031,6 +1025,7 @@ cmds! { COMMANDS:
     "rm" => files::rm, "rm [-r] [-f] [-i] [-v] [-d] file...\r\nDeletes files, and folders with -r. A drive's root folder is refused.";
     "sed" => grep::sed, "sed [-n] [-E] [-i[suffix]] [-e script] [-f file] script [file...]\r\nEdits text line by line: s/re/new/flags d p q a i c y = n N h H g G x, with line numbers, $, /re/ and ranges as addresses, ! to negate and { } to group.";
     "seq" => text::seq, "seq [-s separator] [-w] [first [step]] last\r\nPrints a run of numbers.";
+    "session" => crate::recovery::command, "session [list] | save NAME | restore [NAME] | undo | delete NAME | off\r\nAt the enhanced prompt, restore the last closed window or a named save. List shows closed windows and saved names.\r\nRecovers local folders, cd -, pushd and recent history suggestions. Never reruns commands or restores programs.\r\nClaude and Codex launches can offer a resume command. Right fills it and Enter runs it.\r\nNames use 1-32 letters, digits, - or _. The auto- prefix is reserved. Off discards this window's automatic checkpoint.\r\nSet CMDRS_RECOVERY=0 before launch to disable recovery. This is separate from /session.";
     "sha1sum" => text::hashsum, "sha1sum [-c] [file...]\r\nPrints the SHA-1 checksum of each file.";
     "sha256sum" => text::hashsum, "sha256sum [-c] [file...]\r\nPrints the SHA-256 checksum of each file.";
     "sha512sum" => text::hashsum, "sha512sum [-c] [file...]\r\nPrints the SHA-512 checksum of each file.";
@@ -1086,8 +1081,10 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 }
 
 fn dispatch(sh: &mut Shell, cmd: &Cmd, tail: &str) -> i32 {
-    let r = if split(tail).iter().any(|a| !a.quoted && a.text == "--help") {
-        io::outln(&format!("Usage: {}", cmd.usage));
+    let args = split(tail);
+    let help = if cmd.name == "largest" { largest::wants_help(&args) } else { args.iter().any(|a| !a.quoted && a.text == "--help") };
+    let r = if help {
+        crate::terminal::help(cmd.usage);
         0
     } else {
         (cmd.run)(sh, cmd.name, tail)
@@ -1099,6 +1096,9 @@ fn dispatch(sh: &mut Shell, cmd: &Cmd, tail: &str) -> i32 {
 /// A command that cmd.exe does not have and no program on PATH provides. `None`: not one of ours.
 pub fn run(sh: &mut Shell, name: &str, tail: &str) -> Option<i32> {
     let lower = name.to_ascii_lowercase();
+    if lower == "session" && (!sh.fancy || !sh.interactive || !sh.batch.is_empty()) {
+        return None;
+    }
     let cmd = COMMANDS.iter().find(|c| c.name == lower)?;
     Some(dispatch(sh, cmd, tail))
 }

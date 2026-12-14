@@ -127,6 +127,7 @@ pub fn remember(sh: &mut Shell, line: &str) {
         return;
     }
     sh.history.push(line.to_string());
+    sh.recovery.remember(line);
     if let Some(file) = history_file() {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(&file) {
@@ -138,6 +139,7 @@ pub fn remember(sh: &mut Shell, line: &str) {
 /// Forget it all, the file too.
 pub fn forget(sh: &mut Shell) {
     sh.history.clear();
+    sh.recovery.clear_history();
     if let Some(file) = history_file() {
         let _ = std::fs::write(&file, "");
     }
@@ -408,7 +410,7 @@ impl Editor {
     /// The rest of the newest line in history that begins with what has been typed.
     fn hint<'h>(sh: &'h Shell, text: &str) -> &'h str {
         if text.is_empty() {
-            return "";
+            return sh.recovery.suggestion();
         }
         sh.history.iter().rev().find(|h| h.len() > text.len() && h.starts_with(text)).map_or("", |h| &h[text.len()..])
     }

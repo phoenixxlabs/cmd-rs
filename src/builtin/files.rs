@@ -929,6 +929,12 @@ pub fn copy(sh: &mut Shell, args: &str) -> i32 {
         }
         // without a destination the result takes the first file's name, here
         let target = if l.dest.is_some() { place(&files[0].0) } else { file_name(&files[0].0).to_string() };
+        if target.ends_with(['\\', '/']) {
+            outln(&files[0].0);
+            errln(&error_text(ERROR_PATH_NOT_FOUND));
+            copied(0);
+            return 1;
+        }
         // The destination may be the first source, which is then kept and added to. Anywhere else in the
         // list it would be read after being overwritten, so it is left out.
         let onto_first = !is_device(&target) && same_file(&files[0].0, &target);
@@ -1030,7 +1036,11 @@ pub fn copy(sh: &mut Shell, args: &str) -> i32 {
                 Answer::Yes => {}
             }
         }
-        let done = if is_device(f) || src_ascii {
+        // An existing directory already had the source name appended by place().
+        // CopyFileW may strip a trailing separator and create a file instead.
+        let done = if target.ends_with(['\\', '/']) {
+            Err(ERROR_PATH_NOT_FOUND)
+        } else if is_device(f) || src_ascii {
             // read as text (to the first Ctrl+Z) and, unless the destination is binary, end with one
             read_source(sh, f, src_ascii).and_then(|mut d| {
                 if src_ascii && dest_ascii.unwrap_or(true) {

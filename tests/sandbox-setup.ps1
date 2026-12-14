@@ -29,6 +29,8 @@ try {
     Invoke-SetupCase ''
     Assert-Setup ((Test-Path "$menu\cmd-rs.lnk") -and (Test-Path "$menu\cmd-rs (CMD mode).lnk") -and !(Test-Path $desktop)) 'Default launchers'
     $shell="$root\cmd-rs.exe"
+    $resume=(New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Resume cmd-rs.lnk")
+    Assert-Setup ($resume.TargetPath -eq $shell -and $resume.Arguments -eq '--restore') 'Resume shortcut'
     $hash=(Get-FileHash $shell).Hash
     $lock=[IO.File]::OpenRead($shell)
     try { Invoke-SetupCase '--desktop' 1 } finally { $lock.Dispose() }

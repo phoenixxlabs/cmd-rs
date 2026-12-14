@@ -74,11 +74,34 @@ This source installation script leaves Windows CMD, your PATH and the system Com
 for %f in (*.rs) do @echo %f
 dir /b src | grep shell
 man grep
+largest --all -n 10
+largest --raw --all --progress
+largest --allocated --min 1G C:\
+largest --watch -n 5
+largest --all --reuse --progress
+largest --clear
 update self --check
 ```
 
 Press **Ctrl+R** to search history, **Right** to accept a suggestion, or **Tab**
 to complete a path. Use `cmd-rs.exe /d /c build.cmd` to run a batch file and exit.
+
+Use `largest` to [find large files](docs/GUIDE.md#find-large-files) without printing the entire directory tree.
+
+## Pick up where you left off
+
+Open **Resume cmd-rs** from Start or type **`session restore`** at an enhanced
+prompt to reopen the last available closed session. Use `session list` to see
+other windows and named saves. For example, before switching projects, run
+`session save website`. Later, run `session restore website` or start a new
+window with `cmd-rs.exe --restore website`. Use `session undo` to go back.
+
+Recovery restores local folders and recent suggestions without running old
+commands. If you closed the tab during Claude Code or Codex, press **Right**
+to fill the suggested resume command, then **Enter** to run it. Without an
+explicit conversation ID, choose the chat in the tool's picker.
+See [session recovery](docs/GUIDE.md#session-recovery) for retention,
+privacy controls and limitations.
 
 ## Updates
 

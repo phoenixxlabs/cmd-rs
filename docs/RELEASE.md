@@ -19,6 +19,8 @@ Run the following commands in a disposable Windows build environment.
 .\scripts\build-release.ps1
 $package = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
 .\scripts\package-release.ps1 -Tag ("v" + $package.packages[0].version)
+python -B tests/console/recovery.py dist/cmd-rs-x64.exe
+python -B tests/console/recovery.py dist/cmd-rs-x86.exe
 ```
 
 The build remaps local source paths. Packaging checks the Cargo and manifest
@@ -54,7 +56,7 @@ After a public release, compare the live manifest with the GitHub asset digests.
 ## Offline update tests
 
 [The update harness](../tests/self_update.py) uses a controlled fixture for the
-0.1.99 to 0.2.5 transition. The fixture directory contains `seed` and `release`
+0.1.99 to 0.2.6 transition. The fixture directory contains `seed` and `release`
 subfolders with both architecture-specific builds. Compile
 [release_fixture.cs](../tests/release_fixture.cs) as `GitHub CLI/gh.exe` and
 [release_probe.cs](../tests/release_probe.cs) as `probe.exe` inside that

@@ -9,15 +9,7 @@ use crate::win::*;
 /// The welcome is printed before the editor configures the console. A fresh
 /// console can have VT output disabled even on a system that supports it.
 pub fn colour() -> bool {
-    if get_env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return false;
-    }
-    let out = io::stdout();
-    let mut mode = 0;
-    unsafe {
-        GetConsoleMode(out, &mut mode) != 0
-            && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 || SetConsoleMode(out, mode | 1 | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
-    }
+    crate::terminal::enabled(io::stdout())
 }
 
 fn home() -> Option<String> {
@@ -194,7 +186,7 @@ pub fn prompt(sh: &Shell) -> Option<String> {
     let (user, host) = (get_env("USERNAME").unwrap_or_default(), get_env("COMPUTERNAME").unwrap_or_default());
     let dir = short(&cwd());
     let branch = branch(&cwd()).map(|b| format!(" ({b})")).unwrap_or_default();
-    let width = console_width();
+    let width = io::console_width();
     let prefix = crate::complete::cells(&format!("{user}@{host}:{dir}{branch}"));
     let br = if prefix + 2 + 20 > width { "\r\n" } else { "" };
     Some(if colour() {
@@ -203,15 +195,6 @@ pub fn prompt(sh: &Shell) -> Option<String> {
     } else {
         format!("{user}@{host}:{dir}{branch}{br}> ")
     })
-}
-
-fn console_width() -> usize {
-    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
-    if unsafe { GetConsoleScreenBufferInfo(io::stdout(), &mut info) } != 0 && info.dwSize.x > 0 {
-        info.dwSize.x as usize
-    } else {
-        80
-    }
 }
 
 fn amount(bytes: u64) -> String {
@@ -233,7 +216,8 @@ fn amount(bytes: u64) -> String {
 /// `.cmdrs_motd` in their folder has any.
 pub fn welcome_text() -> String {
     let st = now();
-    let (bold, dim, key, off) = if colour() { ("\x1b[1m", "\x1b[90m", "\x1b[36m", "\x1b[0m") } else { ("", "", "", "") };
+    let p = crate::terminal::Palette::new(colour());
+    let (bold, dim, key, off) = (p.bold, p.muted, p.accent, p.off);
     let mut text = String::with_capacity(512);
     text.push_str(&format!(
         "\r\nWelcome back, {bold}{}{off}.  {dim}{} {} {} {}, {}{off}\r\n\r\n",
@@ -263,7 +247,7 @@ pub fn welcome_text() -> String {
             facts.push(("Disk", format!("{} {}% of {}", &dir[..2], percent(total - free, total), amount(total))));
         }
     }
-    let single = facts.iter().map(|(k, v)| k.len() + v.len() + 4).sum::<usize>() < console_width();
+    let single = facts.iter().map(|(k, v)| k.len() + v.len() + 4).sum::<usize>() < io::console_width();
     for (i, (name, value)) in facts.iter().enumerate() {
         if single {
             if i != 0 {
@@ -277,7 +261,12 @@ pub fn welcome_text() -> String {
     if single {
         text.push_str("\r\n");
     }
-    text.push_str(&format!("\r\n{dim}Try  ls -l    Help  man grep    Updates  update self --check{off}\r\n"));
+    let hint = if get_env("CMDRS_RECOVERY").as_deref() == Some("0") || get_env("CMDRS_EDITOR").as_deref() == Some("0") {
+        "Try  ls -l    Help  man grep    Updates  update self --check"
+    } else {
+        "Try  ls -l    Help  man session    Resume  session restore"
+    };
+    text.push_str(&format!("\r\n{dim}{hint}{off}\r\n"));
     if let Some(own) = home_file(".cmdrs_motd").and_then(|f| io::read_file(&f).ok()) {
         let own = String::from_utf8_lossy(&own);
         let own = own.trim_start_matches('\u{feff}').trim_end();
