@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://phoenixxlabs.com"><img src="docs/images/phoenixxlabs.png" width="76" height="76" alt="PhoenixxLabs"></a>
+  <a href="https://phoenixxlabs.com"><img src="docs/images/cmd-rs.png" width="96" height="96" alt="cmd-rs"></a>
 </p>
 
 <h1 align="center">cmd-rs</h1>

@@ -2,6 +2,7 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 *.png binary
+*.ico binary
 # These fixtures exercise line endings, trailing whitespace and embedded control bytes.
 tests/cases/* -text
 tests/ext/*.txt -text

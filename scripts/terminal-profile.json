@@ -4,6 +4,7 @@
       "guid": "{6ba4f049-4af4-4c55-aec8-3c530b8808ac}",
       "name": "cmd-rs",
       "commandline": "\"%LOCALAPPDATA%\\Programs\\cmd-rs\\cmd-rs.exe\"",
+      "icon": "%LOCALAPPDATA%\\Programs\\cmd-rs\\cmd-rs.ico",
       "startingDirectory": "%USERPROFILE%",
       "hidden": false
     }

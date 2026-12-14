@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $net=Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'
 $src="$root\installer"
-$icon="$root\docs\images\phoenixxlabs.ico"
+$icon="$root\docs\images\cmd-rs.ico"
 $versionSource="$root\target\SetupVersion.cs"
 "[assembly: System.Reflection.AssemblyVersion(""$Version.0"")]" | Set-Content $versionSource -Encoding ascii
 $opts=@('/nologo','/target:winexe','/platform:anycpu','/optimize+','/utf8output',
