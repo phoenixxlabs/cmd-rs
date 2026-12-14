@@ -88,6 +88,9 @@ to complete a path. Use `cmd-rs.exe /d /c build.cmd` to run a batch file and exi
 
 Use `largest` to [find large files](docs/GUIDE.md#find-large-files) without printing the entire directory tree.
 
+Applications can [bundle cmd-rs as a detached scanner](docs/SCANNER.md) and receive
+live previews, partial-result warnings and refreshed rankings over pipes.
+
 ## Pick up where you left off
 
 Open **Resume cmd-rs** from Start or type **`session restore`** at an enhanced

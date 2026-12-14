@@ -4,6 +4,7 @@
 
 ### File scans
 
+- Add a versioned `--scanner-v1` pipe interface for applications that bundle cmd-rs.
 - Run `largest` to rank files by logical size or use `--allocated` for disk usage.
 - Scan fixed local drives with `largest all`, `largest -all` or `largest --all`. Run `largest help` for options.
 - Watch a folder with `--watch` or refresh a ranking in the same shell with `--reuse`. Use `largest --clear` to stop tracking changes.

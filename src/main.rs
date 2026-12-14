@@ -387,6 +387,10 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool, restore: Optio
 
 fn run() -> i32 {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Route scanner requests before loading any shell state or processing /C.
+    if args.first().is_some_and(|a| a == "--scanner-v1") {
+        return unix::largest::scanner(&args[1..]);
+    }
     if args.len() == 1 && args[0] == "--cmd-rs-version" {
         println!("cmd-rs {VERSION} {}", std::env::consts::ARCH);
         return 0;

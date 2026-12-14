@@ -20,11 +20,13 @@ jobs:
       - run: cargo test --locked --release --test diff -- --nocapture
       - run: ./scripts/build-release.ps1
       - run: python -B tests/largest.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/scanner.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
       - run: python -B tests/largest_watch.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
       - run: python -B tests/largest_reuse.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe --stress
       - run: python -B tests/console/largest_layout.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
       - run: python -B tests/console/output.py target/x86_64-pc-windows-msvc/release/cmd-rs.exe
       - run: python -B tests/largest.py target/i686-pc-windows-msvc/release/cmd-rs.exe
+      - run: python -B tests/scanner.py target/i686-pc-windows-msvc/release/cmd-rs.exe
       - run: python -B tests/largest_watch.py target/i686-pc-windows-msvc/release/cmd-rs.exe
       - run: python -B tests/largest_reuse.py target/i686-pc-windows-msvc/release/cmd-rs.exe --stress
       - run: python -B tests/console/largest_layout.py target/i686-pc-windows-msvc/release/cmd-rs.exe

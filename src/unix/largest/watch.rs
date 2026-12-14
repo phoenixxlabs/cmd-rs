@@ -319,6 +319,7 @@ pub(super) fn reuse(slot: &mut Option<Cache>, o: Options) -> sys::Result<i32> {
             }
         };
         let mut reserve = o.clone();
+        reserve.preview_limit = o.limit.min(50);
         reserve.limit = (2 * o.limit).max(256);
         reserve.watch = true;
         let mut changes = Changes::new();

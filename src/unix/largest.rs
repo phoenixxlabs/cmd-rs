@@ -32,6 +32,7 @@ struct Options {
     allocated: bool,
     progress: bool,
     stream: bool,
+    preview_limit: usize,
     session: bool,
     name: Option<String>,
     mft: bool,
@@ -46,8 +47,8 @@ pub(super) fn wants_help(args: &[super::Arg]) -> bool {
         .any(|(i, a)| !a.quoted && (matches!(a.text.as_str(), "-h" | "-help" | "--help" | "/?") || (i == 0 && a.text == "help")))
 }
 
-fn options(tail: &str) -> Result<Options, String> {
-    let mut o = Options {
+fn defaults() -> Options {
+    Options {
         plain: false,
         reuse: false,
         limit: 10,
@@ -57,13 +58,18 @@ fn options(tail: &str) -> Result<Options, String> {
         bytes: false,
         allocated: false,
         stream: false,
+        preview_limit: 50,
         session: false,
         name: None,
         progress: io::is_console(io::stderr()) && io::is_console(io::stdout()),
         mft: false,
         raw: false,
         roots: vec![],
-    };
+    }
+}
+
+fn options(tail: &str) -> Result<Options, String> {
+    let mut o = defaults();
     let mut args = split(tail).into_iter().enumerate();
     let (mut all, mut flags) = (false, true);
     while let Some((i, token)) = args.next() {
@@ -136,20 +142,94 @@ fn options(tail: &str) -> Result<Options, String> {
         if !o.roots.is_empty() {
             return Err("use --all or explicit paths".into());
         }
-        let mask = unsafe { GetLogicalDrives() };
-        for letter in b'A'..=b'Z' {
-            let root = format!("{}:\\", letter as char);
-            if mask & (1 << (letter - b'A')) != 0 && unsafe { GetDriveTypeW(w(&root).as_ptr()) } == 3 {
-                o.roots.push(root.into());
-            }
-        }
-        if o.roots.is_empty() {
-            return Err("no fixed drives found".into());
-        }
+        fixed_drives(&mut o)?;
     } else if o.roots.is_empty() {
         o.roots.push(std::env::current_dir().map_err(|e| e.to_string())?);
     }
     Ok(o)
+}
+
+fn fixed_drives(o: &mut Options) -> Result<(), String> {
+    let mask = unsafe { GetLogicalDrives() };
+    for letter in b'A'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        if mask & (1 << (letter - b'A')) != 0 && unsafe { GetDriveTypeW(w(&root).as_ptr()) } == 3 {
+            o.roots.push(root.into());
+        }
+    }
+    if o.roots.is_empty() {
+        return Err("no fixed drives found".into());
+    }
+    Ok(())
+}
+
+// This interface takes OS arguments directly. Never pass them to the shell,
+// expand variables or search PATH for a program named "largest".
+fn scanner_options(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
+    let mut o = Options { bytes: true, progress: true, stream: true, session: true, plain: true, ..defaults() };
+    let mut args = args.iter();
+    let mut all = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--root") => {
+                let path = PathBuf::from(args.next().ok_or("missing root")?);
+                if !path.is_absolute() || path.to_str().is_none_or(|s| s.contains(['\n', '\r', '\t'])) {
+                    return Err("expected an absolute directory path");
+                }
+                if !o.roots.contains(&path) {
+                    o.roots.push(path)
+                }
+            }
+            Some("--all") => all = true,
+            Some("--allocated") => o.allocated = true,
+            Some("--top") => {
+                o.limit = args
+                    .next()
+                    .and_then(|n| n.to_str()?.parse().ok())
+                    .filter(|n| (1..=10000).contains(n))
+                    .ok_or("expected --top 1 to 10000")?
+            }
+            Some("--threads") => {
+                o.jobs = args
+                    .next()
+                    .and_then(|n| n.to_str()?.parse().ok())
+                    .filter(|n| (1..=32).contains(n))
+                    .ok_or("expected --threads 1 to 32")?
+            }
+            Some("--min") => o.min = args.next().and_then(|n| size(n.to_str()?)).ok_or("invalid minimum size")?,
+            _ => return Err("unknown scanner option"),
+        }
+    }
+    if all {
+        if !o.roots.is_empty() {
+            return Err("use --all or --root");
+        }
+        fixed_drives(&mut o).map_err(|_| "no fixed drives found")?;
+    } else if o.roots.is_empty() {
+        o.roots.push(std::env::current_dir().map_err(|_| "unavailable working directory")?);
+    }
+    o.name = std::env::var("CMDRS_LARGEST_NAME").ok().filter(|n| !n.is_empty()).map(|n| n.to_lowercase());
+    Ok(o)
+}
+
+pub(crate) fn scanner(args: &[std::ffi::OsString]) -> i32 {
+    use crate::win::{GetFileType, FILE_TYPE_PIPE};
+    if unsafe { GetFileType(io::stdin()) != FILE_TYPE_PIPE || GetFileType(io::stdout()) != FILE_TYPE_PIPE } {
+        io::errln("cmd-rs scanner v1 requires piped input and output");
+        return 2;
+    }
+    match scanner_options(args) {
+        Ok(o) => {
+            if !io::write_bytes(io::stdout(), b"cmd-rs scanner 1\n") {
+                return 1;
+            }
+            session(o)
+        }
+        Err(e) => {
+            io::errln(e);
+            2
+        }
+    }
 }
 
 impl Options {
@@ -252,7 +332,7 @@ impl State {
         );
         if !done && o.stream {
             // Keep the lock off the pipe. Only the final snapshot goes to stdout.
-            let leaders: Vec<_> = self.best.lock().unwrap().iter().take(o.limit.min(50)).cloned().collect();
+            let leaders: Vec<_> = self.best.lock().unwrap().iter().take(o.limit.min(o.preview_limit)).cloned().collect();
             msg.push_str("\r\nlargest: preview");
             for (Reverse(n), path) in leaders {
                 msg.push_str(&format!("\r\n{n}\t{}", path.display()));
