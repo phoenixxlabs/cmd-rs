@@ -1027,7 +1027,7 @@ impl<'s, 'p> Awk<'s, 'p> {
         }
 
         let mut frame = Vec::with_capacity(func.params);
-        for k in 0..func.params {
+        for (k, &is_array) in func.arrays.iter().enumerate() {
             let cell = match args.get(k) {
                 None => Cell::Val(Val::Uninit),
                 Some(Expr::Var(v)) => {
@@ -1037,7 +1037,7 @@ impl<'s, 'p> Awk<'s, 'p> {
                     };
                     match existing {
                         Cell::Arr(a) => Cell::Arr(a.clone()),
-                        Cell::Val(Val::Uninit) if func.arrays[k] => Cell::Arr(self.array(*v)?),
+                        Cell::Val(Val::Uninit) if is_array => Cell::Arr(self.array(*v)?),
                         Cell::Val(_) => Cell::Val(self.get_var(*v)?),
                     }
                 }

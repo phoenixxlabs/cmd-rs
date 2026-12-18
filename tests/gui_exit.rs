@@ -26,6 +26,7 @@ fn startup_commands_observe_gui_exit_status() {
         let result = Command::new(env!("CARGO_BIN_EXE_cmd-rs"))
             .current_dir(exe.parent().unwrap())
             .env("CMDRS_GUI_TRIAL", "1")
+            .env_remove("NoDefaultCurrentDirectoryInExePath") // the child is named without its folder
             .args(["/d", "/v:on", switch])
             .raw_arg(&line)
             .output()

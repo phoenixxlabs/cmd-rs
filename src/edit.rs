@@ -871,8 +871,8 @@ impl Editor {
         let picked = loop {
             top = top.clamp((chosen + 1).saturating_sub(rows), chosen);
             let mut list = String::new();
-            for k in top..top + rows {
-                let entry: Vec<char> = sh.history[k].chars().collect();
+            for (k, entry) in sh.history.iter().enumerate().skip(top).take(rows) {
+                let entry: Vec<char> = entry.chars().collect();
                 let entry: String = visible(&entry, 0, 7, usize::MAX).0.into_iter().collect();
                 let entry = clip(&entry, (width as usize).saturating_sub(9), false);
                 let (on, off) = if k == chosen { ("\x1b[7m", "\x1b[0m") } else { ("", "") };

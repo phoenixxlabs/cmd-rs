@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='cmdrs-layout-') as tmp:
     registry = (Path(__file__).resolve().parents[2]/'src/unix/mod.rs').read_text(encoding='utf8')
     registry = registry.split("cmds! { COMMANDS:")[1].split("pub fn lookup")[0]
     names = re.findall(r'^\s*"([^"]+)" => ', registry, re.M)
-    assert len(names)>80 and all(re.fullmatch(r'[\w.-]+', name) for name in names), names
+    assert len(names)>80 and all(re.fullmatch(r'[\w.-]+|\[', name) for name in names), names
     for name in names:
         command = 'man '+name
         result = pipe(exe, command)
