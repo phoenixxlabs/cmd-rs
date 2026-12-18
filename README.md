@@ -19,6 +19,10 @@ Run an existing batch file, search a log with grep, then pass its matches to
 a Windows program in the same terminal. **cmd-rs** understands CMD syntax and
 includes tools such as grep, awk, sed and ls. You can use it alongside Windows CMD.
 
+<p align="center">
+  <a href="docs/images/project-shell.png"><img src="docs/images/project-shell.png" width="960" alt="cmd-rs listing a project, finding two warnings with grep and sorting source filenames in wt-rs"></a>
+</p>
+
 ## Licensing
 
 **Free for personal and other non-commercial use. Paid work requires a commercial licence.**
@@ -119,6 +123,12 @@ to fill the suggested resume command, then **Enter** to run it. Without an
 explicit conversation ID, choose the chat in the tool's picker.
 See [session recovery](docs/GUIDE.md#session-recovery) for retention,
 privacy controls and limitations.
+
+Use `man grep` to check the available flags. Here `grep -c` counts the lines containing `WARN` in a sample build log.
+
+<p align="center">
+  <a href="docs/images/grep-help.png"><img src="docs/images/grep-help.png" width="960" alt="Built-in grep help and a count of two matching lines in build.log"></a>
+</p>
 
 ## Updates
 
