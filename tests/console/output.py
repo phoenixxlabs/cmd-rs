@@ -9,7 +9,9 @@ import conpty
 
 exe = Path(sys.argv[1]).resolve(strict=True)
 base = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv)>2 else None
-env = dict(os.environ, CMDRS_BRIDGE='1', CMDRS_RECOVERY='0', PROMPT='$G')
+# (a program on PATH goes before ours, and Git brings its own df, ls and stat)
+system = os.environ['SystemRoot']
+env = dict(os.environ, CMDRS_BRIDGE='1', CMDRS_RECOVERY='0', PROMPT='$G', PATH=f'{system}\\System32;{system}')
 for key in ('NO_COLOR', 'CMDRS_PLAIN', 'LS_COLORS'):
     env.pop(key, None)
 
