@@ -39,6 +39,7 @@ for line in lines[1:]:
 | Argument | Meaning |
 | --- | --- |
 | `--root PATH` | Absolute directory. Repeat for multiple roots. Defaults to the working directory. |
+| `--file-search visible` or `--file-search hidden` | Explorer RS filename search. Skip system and offline entries and the folder-local Trash. The second option includes hidden entries. A file with several hard links is listed under each name the same rules allow: a name inside a hidden, system or Trash folder is left out like any other file there. Both take a fresh snapshot for every request. Omit this option for ordinary storage analysis. |
 | `--all` | All fixed local drives. Mutually exclusive with explicit roots. |
 | `--top N` | 1 to 10,000 results, default 10. |
 | `--min SIZE` | Minimum bytes, with optional K, M or G suffix. |

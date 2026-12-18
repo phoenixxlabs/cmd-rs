@@ -1,6 +1,6 @@
 //! DIR, and the short column listing behind the `ls` alias.
 
-use super::files::attr_filter;
+use super::files::{attr_filter, bad_attributes};
 use super::{parse_args, split_dir, volume_lines};
 use crate::expand::{date_string, group, time_hm};
 use crate::io::{self, errln};
@@ -102,8 +102,8 @@ fn apply(o: &mut Opts, s: &str) -> Result<(), String> {
     let known = |valid: &str| b"abcdlnopqrstwx4".contains(&(letter as u8)) && rest.chars().all(|c| valid.contains(c));
     match letter {
         'a' => {
-            if let Some(i) = rest.find(|c: char| !"drhsailo-".contains(c)) {
-                return Err(format!("Parameter format not correct - \"{}\".", &rest[i..]));
+            if let Some(message) = bad_attributes(rest) {
+                return Err(message);
             }
             o.filter = if off {
                 (0, HIDDEN)
@@ -368,7 +368,7 @@ pub fn reparse_target(path: &str) -> Option<(u32, String)> {
             if s + len > n {
                 return String::new();
             }
-            let units: Vec<u16> = buf[s..s + len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = buf[s..s + len].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             String::from_utf16_lossy(&units)
         };
         let mut t = text(at(12), at(14));
@@ -462,7 +462,7 @@ fn number(n: u64, o: &Opts) -> String {
 }
 
 fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String, palette: crate::terminal::Palette) {
-    let t = local_time(stamp(e, o.time));
+    let t = wall_time(stamp(e, o.time));
     if o.legacy && !o.short {
         let name = shown(if e.short.is_empty() { &e.name } else { &e.short }, o);
         let (base, ext) = if e.is_dots() { (name.as_str(), "") } else { name.rsplit_once('.').unwrap_or((&name, "")) };
@@ -522,34 +522,33 @@ fn long_line(e: &Entry, dir: &str, o: &Opts, out: &mut String, palette: crate::t
 fn wide_lines(entries: &[Entry], o: &Opts, out: &mut String) {
     let names: Vec<String> =
         entries.iter().map(|e| if e.is_dir() { format!("[{}]", shown(&e.name, o)) } else { shown(&e.name, o) }).collect();
-    let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    // the brackets around a folder's name are not counted, so its column can come out only one blank wide
+    let longest = entries.iter().map(|e| e.name.chars().count()).max().unwrap_or(0);
     let col = longest + 3;
-    let cols = (io::console_width() / col).max(1);
+    let cols = io::console_width() / col;
     let n = names.len();
+    // the name in the last column there is room for is not padded
+    let cell = |column: usize, name: &str| if column + 1 >= cols { name.to_string() } else { format!("{name:<col$}") };
     if o.by_column {
         // /D: down the columns. cmd works the row count out as n/cols + 1, so a listing that would
-        // exactly fill one row is spread over two; every name is padded, the last in a row too.
-        let rows = (n + cols) / cols;
+        // exactly fill one row is spread over two.
+        let rows = n.checked_div(cols).map_or(n, |full| full + 1);
         for r in 0..rows {
-            let mut idx = r;
-            while idx < n {
-                out.push_str(&format!("{:<col$}", names[idx]));
-                idx += rows;
+            for (column, name) in names.iter().skip(r).step_by(rows).enumerate() {
+                out.push_str(&cell(column, name));
             }
             out.push_str("\r\n");
         }
         return;
     }
-    // /W: across the rows; the name that ends a full row is not padded
+    let cols = cols.max(1);
     for (i, name) in names.iter().enumerate() {
+        out.push_str(&cell(i % cols, name));
         if (i + 1) % cols == 0 {
-            out.push_str(name);
             out.push_str("\r\n");
-        } else {
-            out.push_str(&format!("{name:<col$}"));
         }
     }
-    if n % cols != 0 {
+    if !n.is_multiple_of(cols) {
         out.push_str("\r\n");
     }
 }
@@ -603,19 +602,34 @@ fn heading(dir: &str) -> String {
     format!("\r\n Directory of {d}\r\n\r\n")
 }
 
+/// What `masks` match in one folder, under its headings. Returns whether anything did.
+fn section(dir: &str, masks: &[String], o: &Opts, out: &mut Out, t: &mut Totals) -> bool {
+    // in order of the disk every name asked for has a heading of its own; sorted or in columns the
+    // headings come first and the names together. /S leaves out the headings with nothing to show.
+    let together = !o.order.is_empty() || o.wide;
+    let mut found = false;
+    for part in masks.chunks(if together { masks.len() } else { 1 }) {
+        let entries = collect(dir, part, o);
+        let headings = if o.recurse { !entries.is_empty() as usize } else { part.len() };
+        if !o.bare {
+            out.put(&heading(dir).repeat(headings));
+        }
+        if !entries.is_empty() {
+            found = true;
+            list(&entries, dir, o, out, t);
+        }
+    }
+    found
+}
+
 /// `/S`: this folder, then every folder below it. Returns whether anything matched anywhere.
 fn walk(dir: &str, masks: &[String], o: &Opts, out: &mut Out, total: &mut Totals) -> bool {
     if CTRL_C.load(Ordering::SeqCst) {
         return true;
     }
-    let entries = collect(dir, masks, o);
-    let mut found = !entries.is_empty();
+    let mut here = Totals::default();
+    let mut found = section(dir, masks, o, out, &mut here);
     if found {
-        let mut here = Totals::default();
-        if !o.bare {
-            out.put(&heading(dir));
-        }
-        list(&entries, dir, o, out, &mut here);
         if !o.bare {
             out.put(&files_line(&here, o));
         }
@@ -623,7 +637,6 @@ fn walk(dir: &str, masks: &[String], o: &Opts, out: &mut Out, total: &mut Totals
         total.dirs += here.dirs;
         total.bytes += here.bytes;
     }
-    drop(entries);
     let subs: Vec<String> = match Find::new(&format!("{dir}*")) {
         Ok(it) => it.filter(|e| e.is_dir() && !e.is_dots() && e.attr & o.filter.1 & HIDDEN == 0).map(|e| e.name).collect(),
         Err(_) => Vec::new(),
@@ -668,12 +681,16 @@ pub fn dir(sh: &mut Shell, args: &str) -> i32 {
         order: Vec::new(),
         time: 'w',
     };
+    let mut operands = Vec::new();
     if let Some(defaults) = get_env("DIRCMD") {
-        for s in &parse_args(sh, &defaults, VALID).switches {
-            let _ = apply(&mut o, s);
+        let d = parse_args(sh, &defaults, VALID);
+        // a switch that is not valid ends the defaults; the ones before it count
+        if let Some(message) = d.switches.iter().find_map(|s| apply(&mut o, s).err()) {
+            errln(&format!("{message}\r\n(Error occurred in environment variable)"));
         }
+        operands = d.operands;
     }
-    let a = parse_args(sh, args, VALID);
+    let mut a = parse_args(sh, args, VALID);
     for s in &a.switches {
         if let Err(message) = apply(&mut o, s) {
             errln(&message);
@@ -682,8 +699,11 @@ pub fn dir(sh: &mut Shell, args: &str) -> i32 {
     }
     // operands in the same folder are listed together, but only when they are next to each other
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    let here = [".".to_string()];
-    for op in if a.operands.is_empty() { &here[..] } else { &a.operands[..] } {
+    operands.append(&mut a.operands);
+    if operands.is_empty() {
+        operands.push(".".to_string());
+    }
+    for op in &operands {
         let (dir, mask) = target(op);
         // a folder that is not there stops the whole command before anything is printed
         let probe = if dir.len() > 3 { dir.trim_end_matches('\\') } else { dir.as_str() };
@@ -700,7 +720,7 @@ pub fn dir(sh: &mut Shell, args: &str) -> i32 {
     let mut out = Out::new(o.page, sh.fancy && sh.interactive && sh.batch.is_empty() && !o.bare);
     let mut ret = 0;
     let mut volume_shown = String::new();
-    // the "Dir(s) ... bytes free" line closes the whole command and belongs to the last folder listed
+    // the last lines close the whole command: they come once, and count the last folder asked for
     let mut closing: Option<(Totals, &str)> = None;
     for (dir, masks) in &groups {
         let root: String = if dir.starts_with("\\\\") { dir.clone() } else { dir.chars().take(3).collect() };
@@ -719,39 +739,26 @@ pub fn dir(sh: &mut Shell, args: &str) -> i32 {
         }
         let mut total = Totals::default();
         closing = None;
-        if o.recurse {
-            if !walk(dir, masks, &o, &mut out, &mut total) {
-                out.flush();
-                errln("File Not Found");
-                ret = 1;
-                continue;
-            }
-            ret = 0;
-            if !o.bare {
-                out.put("\r\n     Total Files Listed:\r\n");
-                out.put(&files_line(&total, &o));
-                out.put(&dirs_line(&total, dir, &o));
-            }
-            continue;
-        }
-        let entries = collect(dir, masks, &o);
-        if !o.bare {
-            out.put(&heading(dir));
-        }
-        if entries.is_empty() {
+        let found = if o.recurse { walk(dir, masks, &o, &mut out, &mut total) } else { section(dir, masks, &o, &mut out, &mut total) };
+        if !found {
             out.flush();
             errln("File Not Found");
             ret = 1;
             continue;
         }
-        list(&entries, dir, &o, &mut out, &mut total);
         ret = 0;
         if !o.bare {
-            out.put(&files_line(&total, &o));
+            if !o.recurse {
+                out.put(&files_line(&total, &o));
+            }
             closing = Some((total, dir));
         }
     }
     if let Some((total, dir)) = closing {
+        if o.recurse {
+            out.put("\r\n     Total Files Listed:\r\n");
+            out.put(&files_line(&total, &o));
+        }
         out.put(&dirs_line(&total, dir, &o));
     }
     out.flush();

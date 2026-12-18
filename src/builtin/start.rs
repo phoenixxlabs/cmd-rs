@@ -142,6 +142,17 @@ pub fn start(sh: &mut Shell, args: &str) -> i32 {
     if sh.bridge {
         dir = dir.map(|d| crate::bridge::to_windows(&d));
     }
+    // an empty folder is not "here": Windows is asked for none, and turns the program down
+    if dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        errln("The system cannot execute the specified program.");
+        sh.errorlevel = 9020;
+        return 1;
+    }
+    if dir.as_deref().is_some_and(|d| !is_dir(d)) {
+        errln("The current directory is invalid.");
+        sh.errorlevel = 9084;
+        return 1;
+    }
     if let Some(bits) = mask {
         if placement.node.is_none() {
             let mut process_mask = 0;
@@ -201,6 +212,25 @@ pub fn start(sh: &mut Shell, args: &str) -> i32 {
         return 1;
     }
     let found = sh.find_program(&name);
+    if sh.ember() {
+        use crate::ember::{alias, document, settings_uri, App};
+        let plain = params.trim().is_empty();
+        if plain && settings_uri(&name) {
+            if let Some(path) = App::Settings.path() {
+                return new_window(sh, &path, &format!("\"{path}\" --page {name}"), wait);
+            }
+        }
+        // find_program knows when a companion answers to the name
+        if let Some(path) = alias(&name).and_then(App::path).filter(|p| found.as_ref() == Some(p)) {
+            return new_window(sh, &path, &format!("\"{path}\"{params}"), wait);
+        }
+        // a program comes before a folder of the same name, as it does without the suite
+        if plain && (found.is_none() || !is_dir(&name)) {
+            if let Some((path, argument)) = document(&name, dir.as_deref()).and_then(|(app, a)| Some((app.path()?, a))) {
+                return new_window(sh, &path, &format!("\"{path}\" {argument}"), wait);
+            }
+        }
+    }
     let lower = found.as_deref().unwrap_or("").to_ascii_lowercase();
     let is_batch = lower.ends_with(".bat") || lower.ends_with(".cmd");
     if (super::find(&name).is_some() && !is_dir(&name)) || is_batch {
@@ -300,16 +330,19 @@ pub fn assoc(_: &mut Shell, args: &str) -> i32 {
         return 0;
     }
     match t.split_once('=') {
-        None => match lookup(t) {
-            Some(v) => {
-                outln(&format!("{t}={v}"));
-                0
+        None => {
+            let t = t.split([' ', '\t']).next().unwrap_or(""); // one extension, whatever follows it
+            match lookup(t) {
+                Some(v) => {
+                    outln(&format!("{t}={v}"));
+                    0
+                }
+                None => {
+                    errln(&format!("File association not found for extension {t}"));
+                    1
+                }
             }
-            None => {
-                errln(&format!("File association not found for extension {t}"));
-                1
-            }
-        },
+        }
         Some((ext, kind)) => {
             let ext = ext.trim();
             if kind.is_empty() && lookup(ext).is_none() {

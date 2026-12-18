@@ -33,8 +33,8 @@ try {
     Assert-Setup ($resume.TargetPath -eq $shell -and $resume.Arguments -eq '--restore') 'Resume shortcut'
     $hash=(Get-FileHash $shell).Hash
     $lock=[IO.File]::OpenRead($shell)
-    try { Invoke-SetupCase '--desktop' 1 } finally { $lock.Dispose() }
-    Assert-Setup (!(Test-Path $desktop) -and (Get-FileHash $shell).Hash -eq $hash) 'Busy shell remains intact'
+    try { Invoke-SetupCase '--uninstall' 1 } finally { $lock.Dispose() }
+    Assert-Setup ((Test-Path "$menu\cmd-rs.lnk") -and (Test-Path $key) -and (Get-FileHash $shell).Hash -eq $hash) 'Busy shell is not removed'
     New-Item -ItemType Directory (Split-Path $fragment) -Force | Out-Null
     'unrelated' | Set-Content $fragment
     Invoke-SetupCase '--terminal --desktop' 1

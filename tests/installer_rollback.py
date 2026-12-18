@@ -41,6 +41,7 @@ def trial(shell, release, installer, case):
             script = script.replace(marker, 'echo mismatch>>"%WORK%\\new.exe"\n' + marker)
         (root / "install.cmd").write_text(script, encoding="ascii")
         env = dict(os.environ, LOCALAPPDATA=str(app), ComSpec=str(shell), CMDRS_BRIDGE="0")
+        env.pop("NODEFAULTCURRENTDIRECTORYINEXEPATH", None)  # some hosts set this, and install.cmd is a bare name
         with dst.open("rb") if case == "locked" else nullcontext():
             proc = subprocess.run([shell, "/d", "/c", "install.cmd"], cwd=root, env=env,
                                   capture_output=True, stdin=subprocess.DEVNULL, timeout=15)

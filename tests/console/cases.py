@@ -91,6 +91,10 @@ compare('tab-command', ['pro\t\r'], setup=T)
 compare('tab-edit-after', ['type al\t\x08\x08\x08\x08\x08\x08\x08\x08\x08beta\t\r'], setup=T)
 compare('tab-wild', ['type *.bat\t\r'], setup=T)
 compare('tab-twice-two-words', ['copy al\t ga\t\r', 'dir /b gamma\r'], setup=T)
+# the word is put where the console drew the line, however many cells its characters took
+N = {'e\u0301te\u0301 one.txt': 'A\n', '\u6f22\u5b57 two.txt': 'B\n'}
+compare('tab-accent', ['type e\u0301\t\r'], setup=N)
+compare('tab-wide', ['echo x & type \u6f22\t\r'], setup=N)
 
 # ---- where cmd.exe starts the word that Tab completes ---------------------------------------------
 words = ['rem x|al\t', 'rem x<al\t', 'rem x>al\t', 'rem x^al\t', 'rem x+al\t', 'rem x%al\t', 'rem x!al\t', "rem x'al\t",

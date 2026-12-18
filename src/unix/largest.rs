@@ -19,6 +19,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use walk::Job;
 pub(crate) use watch::Cache;
+const FOLDER_TRASH: &str = ".explorer-trash";
 
 #[derive(Clone)]
 struct Options {
@@ -35,6 +36,9 @@ struct Options {
     preview_limit: usize,
     session: bool,
     name: Option<String>,
+    // None preserves the storage analyser's all-files traversal. Explorer
+    // search passes an explicit visibility policy for both directory walkers.
+    search_hidden: Option<bool>,
     mft: bool,
     raw: bool,
     roots: Vec<PathBuf>,
@@ -61,6 +65,7 @@ fn defaults() -> Options {
         preview_limit: 50,
         session: false,
         name: None,
+        search_hidden: None,
         progress: io::is_console(io::stderr()) && io::is_console(io::stdout()),
         mft: false,
         raw: false,
@@ -182,6 +187,13 @@ fn scanner_options(args: &[std::ffi::OsString]) -> Result<Options, &'static str>
             }
             Some("--all") => all = true,
             Some("--allocated") => o.allocated = true,
+            Some("--file-search") if o.search_hidden.is_none() => {
+                o.search_hidden = Some(match args.next().and_then(|v| v.to_str()) {
+                    Some("visible") => false,
+                    Some("hidden") => true,
+                    _ => return Err("expected --file-search visible or hidden"),
+                })
+            }
             Some("--top") => {
                 o.limit = args
                     .next()
@@ -233,6 +245,20 @@ pub(crate) fn scanner(args: &[std::ffi::OsString]) -> i32 {
 }
 
 impl Options {
+    fn skip(&self, attr: u32) -> bool {
+        use crate::win::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_SYSTEM};
+        if attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+        self.search_hidden.is_some_and(|hidden| {
+            attr & (FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_OFFLINE) != 0 || (!hidden && attr & FILE_ATTRIBUTE_HIDDEN != 0)
+        })
+    }
+
+    fn skip_folder(&self, name: &std::ffi::OsStr) -> bool {
+        self.search_hidden.is_some() && name.eq_ignore_ascii_case(FOLDER_TRASH)
+    }
+
     fn matches(&self, path: &Path) -> bool {
         self.name.as_ref().is_none_or(|q| path.file_name().is_some_and(|s| s.to_string_lossy().to_lowercase().contains(q)))
     }
@@ -456,11 +482,13 @@ fn worker(work: &Work, state: &State, o: &Options) {
                                 continue;
                             }
                         };
-                        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        if o.skip(m.file_attributes()) {
                             continue;
                         }
                         if m.is_dir() {
-                            local.push(Job::root(entry.path()))
+                            if o.search_hidden.is_none() || !o.skip_folder(&entry.file_name()) {
+                                local.push(Job::root(entry.path()))
+                            }
                         } else if m.is_file() {
                             files += 1;
                             state.consider(o, m.file_attributes(), m.len(), None, || entry.path());
@@ -660,9 +688,15 @@ fn session(o: Options) -> i32 {
     let mut input = std::io::stdin().lock();
     loop {
         let started = Instant::now();
-        let code = match watch::reuse(&mut cache, o.clone()) {
-            Ok(code) => code,
-            Err(_) => return 1,
+        let code = if o.search_hidden.is_some() {
+            // A hidden ancestor may have changed since the last request.
+            // Evaluate the directory chain afresh instead of merging leaf deltas.
+            snapshot(&o)
+        } else {
+            match watch::reuse(&mut cache, o.clone()) {
+                Ok(code) => code,
+                Err(_) => return 1,
+            }
         };
         if !io::write_bytes(io::stdout(), format!("largest: done {code} {:.2}\n", started.elapsed().as_secs_f64() * 1000.).as_bytes()) {
             return code;
@@ -676,5 +710,32 @@ fn session(o: Options) -> i32 {
             b'f' => cache = None,
             _ => return 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::win::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_SYSTEM};
+    #[test]
+    fn file_search_is_explicit_and_does_not_change_storage_defaults() {
+        let ordinary = defaults();
+        assert!(!ordinary.skip(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM));
+        assert!(!ordinary.skip_folder(FOLDER_TRASH.as_ref()));
+        let search = |value: &str| scanner_options(&["--file-search".into(), value.into()]);
+        let visible = search("visible").unwrap();
+        let hidden = search("hidden").unwrap();
+        assert!(visible.skip(FILE_ATTRIBUTE_HIDDEN));
+        assert!(!hidden.skip(FILE_ATTRIBUTE_HIDDEN));
+        for opts in [visible, hidden] {
+            assert!(!opts.skip(0));
+            for flag in [FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_OFFLINE] {
+                assert!(opts.skip(flag));
+            }
+            assert!(opts.skip_folder(".EXPLORER-trash".as_ref()));
+            assert!(!opts.skip_folder("My documents".as_ref()));
+        }
+        assert!(search("other").is_err());
+        assert!(scanner_options(&["--file-search".into()]).is_err());
     }
 }

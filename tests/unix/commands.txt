@@ -151,7 +151,7 @@ cat -b tabs.txt
 cat -A tabs.txt
 cat -s tabs.txt
 cat words.txt nums.txt
-# known difference: CR LF is the line end here, GNU shows the CR as ^M
+# known difference: the CR is shown as ^M, as GNU does since 9.0; Git for Windows has an older one
 [x] cat -E crlf.txt
 cat -T tabs.txt
 cat -ns tabs.txt
@@ -341,3 +341,778 @@ cut -d, -f1 data.csv | paste -sd,
 paste -d, a.txt a.txt
 seq 4 | paste a.txt - a.txt -
 paste -s a.txt a.txt
+
+# ---- more of the options, what is refused, and sizes out of all proportion ----
+# cat, head, tail, wc
+cat -v crlf.txt
+cat -v bin.dat
+cat -A bin.dat
+cat -e bin.dat
+cat -t bin.dat
+cat -vE crlf.txt
+cat -bE tabs.txt
+cat -n nonl.txt a.txt
+cat -s nonl.txt tabs.txt
+cat -nE nonl.txt nonl.txt
+cat --show-a tabs.txt
+[o] cat -q words.txt
+head -c 1kB bin.dat
+head -n 1b words.txt
+head -5c words.txt
+head -2q words.txt nums.txt
+head -1c words.txt
+head -n 2 -c 4 words.txt
+head -c 4 -n 2 words.txt
+head -n 0 words.txt
+head --lines=-9 words.txt
+head -n x words.txt
+tail +9 words.txt
+tail -5c words.txt
+tail +9c words.txt
+tail -n -2 words.txt
+tail -n +0 nums.txt
+tail --bytes=1K words.txt
+tr "\n" "\0" < nums.txt > z && head -z -n 2 z | tr "\0" "\n"
+tr "\n" "\0" < nums.txt > z && tail -z -n 2 z | tr "\0" "\n"
+tr "\n" "\0" < nums.txt > z && tail -z -n +8 z | tr "\0" "\n"
+printf "words.txt\0nums.txt\0" > z && wc --files0-from=z
+[o] wc -q words.txt
+# sort
+sort -k2.2 words.txt
+sort -k1.2 words.txt
+sort -k2.2b words.txt
+sort -t, -k3.2,3.3 data.csv
+printf "9007199254740993\n9007199254740992\n9007199254740993\n" | sort -nu
+printf "+5\n3\n-0\n0.0\n" | sort -n
+printf "abc\n-1\n0\ninf\n-inf\n1e2\n50\n" | sort -g
+printf "1023M\n1G\n-2K\n-1K\n0\n900\n1.5K\n1K\n" | sort -h
+printf "mar\nJAN\nx\n Dec\nfeb\n" | sort -M
+sort --sort=month words.txt
+sort -C words.txt
+sort --check=quiet words.txt
+sort words.txt | sort -c
+sort -u words.txt | sort -cu
+sort -d words.txt
+sort -df words.txt
+printf "a-c\nab\na b\n" | sort -d
+printf "a-c\nab\na b\n" | sort -ds
+printf "a\1c\nab\n" | sort -is
+sort -nM words.txt
+sort -t ab words.txt
+sort -t "" words.txt
+sort -k0 words.txt
+sort -k1,2q words.txt
+sort -k 2x words.txt
+sort -C words.txt nums.txt
+tr "\n" "\0" < nums.txt > z && sort -zn z | tr "\0" "\n"
+printf "words.txt\0nums.txt\0" > z && sort --files0-from=z
+sort -o words.txt words.txt && cat words.txt
+sort -k2,2 -k1,1r words.txt
+sort -t, -k2n,2 -k1r data.csv
+sort -rs -t, -k2,2 data.csv
+sort --reverse --num nums.txt
+sort --parallel=2 -S 1M nums.txt
+[o] sort --nosuch nums.txt
+# uniq
+uniq -D dups.txt
+uniq --all-repeated=prepend dups.txt
+uniq --all-repeated=separate dups.txt
+uniq --group dups.txt
+uniq --group=prepend dups.txt
+uniq --group=append dups.txt
+uniq --group=both dups.txt
+uniq -c -D dups.txt
+uniq --group -c dups.txt
+uniq --group=x dups.txt
+uniq -i -D dups.txt
+uniq -du dups.txt
+uniq -f 1 words.txt
+uniq -w 18446744073709551615 -s 1 dups.txt
+uniq -s 18446744073709551615 -w 1 dups.txt
+uniq -f 99999999999999999999 dups.txt
+uniq -w x dups.txt
+tr "\n" "\0" < dups.txt > z && uniq -zc z | tr "\0" "\n"
+uniq dups.txt o && cat o
+[o] uniq dups.txt o p
+# cut
+cut -c1-2,3-4,8 --output-delimiter=: words.txt
+cut -c3-4,1 --output-delimiter=: words.txt
+cut -b2,4-5 --output-delimiter=: words.txt
+cut -c1-3,2-5 --output-delimiter=: words.txt
+cut -c "1 3" words.txt
+cut --complement -c2-3 words.txt
+cut --complement -d, -f2 --output-delimiter=: data.csv
+cut -f1 -c2 words.txt
+cut -c1 -d, words.txt
+cut -s -c1 words.txt
+cut -f 0 words.txt
+cut -f 3-1 words.txt
+cut -f - words.txt
+cut -f a words.txt
+cut -d ab -f1 words.txt
+tr "\n" "\0" < data.csv > z && cut -z -d, -f2 z | tr "\0" "\n"
+# tr
+cat bin.dat | tr -d "\200-\377" | xxd -p
+cat bin.dat | tr "\200-\377" "\0-\177" | xxd -p
+cat bin.dat | tr -cd "\101-\132"
+cat words.txt | tr abcdef "[x*3]yz"
+cat words.txt | tr a-z "A[-*]Z"
+cat words.txt | tr a-z "[x*]"
+cat words.txt | tr z-a b
+cat words.txt | tr "[:nosuch:]" b
+cat words.txt | tr a b c
+cat words.txt | tr -d a b
+cat words.txt | tr a ""
+cat words.txt | tr -t abc x
+cat words.txt | tr abc x
+cat words.txt | tr -ds a p
+cat words.txt | tr -s "[:alpha:]"
+cat words.txt | tr a "[:digit:]"
+cat words.txt | tr -c "a-z\n" "[_*]"
+cat words.txt | tr "[=a=]" X
+cat words.txt | tr -cs "a-z" "\n"
+cat words.txt | tr "[a-c]" "[x-z]"
+cat words.txt | tr a
+cat words.txt | tr -q a b
+cat words.txt | tr "a-" "b_"
+cat words.txt | tr -d "\\"
+cat words.txt | tr -C a-z X
+# tee
+cat words.txt | tee a1 a2 > a3 && cat a1 a2 a3
+cat words.txt | tee -a a.txt > o && cat a.txt
+# nl
+nl -nln words.txt
+nl -nrz words.txt
+nl -nrn -w 3 words.txt
+nl -v -1 words.txt
+nl -bpap words.txt
+nl -bn words.txt
+nl -ba -l2 tabs.txt
+nl -w 0 words.txt
+nl -b x words.txt
+nl -n zz words.txt
+nl -v x words.txt
+printf "a\n\\:\\:\\:\nh\n\\:\\:\nb\nc\n\\:\nf\n" | nl -ha -fa
+nl -s "" words.txt
+nl -w 2 -s ". " nonl.txt words.txt
+# tac
+tac -s a words.txt
+tac -b words.txt
+tac -b -s a words.txt
+tac -s "an" words.txt
+tac words.txt nonl.txt nums.txt
+tac -q words.txt
+# seq
+seq -f %.2f 3
+seq -f "a%gb%%" 3
+seq -f "%05.1f" 1 0.5 3
+seq -f %e 2
+seq -f %d 3
+seq -f abc 3
+seq -f %f%f 3
+seq 0x3
+seq 0x1 0x10
+seq 9007199254740992 9007199254740995
+seq 18446744073709551615 18446744073709551617
+seq -w -1 1
+seq -w -5 5 10
+seq -w 1 0.5 3
+seq -w 0.5 2 10
+seq 1e1 12
+seq 1.5e1 16
+seq 1 2.5
+seq -1
+seq -- -3 -1
+seq x
+seq 1 0 5
+seq 1 2 3 4
+seq
+seq -w -f %g 3
+seq 5 -2 -3
+seq 1 -1 5
+seq 0.1 0.1 1
+# printf
+printf -- "a\n"
+printf "%%|%5%|\n"
+printf "\x41\102\n"
+printf "\xff\376" | xxd -p
+printf "%b" "a\tb\0101\n"
+printf "%b|" "x\cy" z
+printf "%u\n" 18446744073709551615
+printf "%u %x\n" -1 -1
+printf "%d\n" 12abc
+printf "%d\n" abc
+printf "%f\n" 1.5x
+printf "%d\n" "'A"
+printf "%f %F %e %g\n" inf inf nan -inf
+printf "%010f|%-10f|%+f\n" inf inf inf
+printf "%.0d|%#o|%#x|%#g\n" 0 8 255 1
+printf "%.3d|%+.3d|% d\n" 7 7 7
+printf "%*d|%-*d|%.*f\n" 5 1 5 1 2 1.005
+printf "%*d|\n" -5 1
+printf "%y\n" 1
+printf "%" 1
+printf "%5" 1
+printf "%s %s\n" a
+printf "%q\n" ab
+printf "%.3s|%10.2s|\n" abcdef abcdef
+printf "%c\n" abc
+printf "%5c|%-5c|\n" a b
+printf "%ld %lld %hd\n" 1 2 3
+printf "%i\n" 010
+printf "%g %g %g %G\n" 100000 1000000 0.00001 1e-10
+printf "%.3g %.10g %g\n" 1234567 1234567 0
+printf "%e %E\n" 0 12345.678
+printf "%5.1f|%-8.3f|%08.3f\n" 3.14159 3.14159 -3.14159
+printf "%s\n"
+printf "%d\n"
+printf "abc" 1
+printf "\q\n"
+# base64
+printf "YWJjZA" | base64 -d
+printf "YWJj*" | base64 -d
+printf "YWJj*ZA==" | base64 -di
+printf "YQ==\nYg==\n" | base64 -d
+printf "YQ=b" | base64 -d
+printf "YW Jj" | base64 -d
+base64 -w 0 words.txt
+base64 -w x words.txt
+base64 words.txt nums.txt
+base64 -q words.txt
+base64 empty.txt
+base64 nosuch.txt
+# xxd
+xxd -i nonl.txt
+xxd -i -C nonl.txt
+xxd -i -n my.name nonl.txt
+xxd -i -c 4 nonl.txt
+cat nonl.txt | xxd -i
+xxd -u -i nonl.txt
+xxd -b nonl.txt
+xxd -b -c 4 nonl.txt
+xxd -b -g 2 nonl.txt
+xxd -e bin.dat
+xxd -e -g 2 words.txt
+xxd -e -g 8 words.txt
+xxd -e -g 3 words.txt
+xxd -g 0 words.txt
+xxd -g 4 words.txt
+xxd -g 5 -c 12 words.txt
+xxd -s -10 words.txt
+xxd -s +10 words.txt
+xxd -s 0x10 -l 0x8 words.txt
+xxd -s -1000 nonl.txt
+xxd -s 1000 nonl.txt
+xxd -c 0 nonl.txt
+xxd -c 257 nonl.txt
+xxd -c 99999999999 nonl.txt
+xxd -c 256 nonl.txt
+xxd -p -c 300 words.txt
+xxd -ps -c 5 words.txt
+xxd -plain nonl.txt
+xxd -cols 8 -len 12 words.txt
+xxd -o 256 nonl.txt
+xxd -d words.txt
+xxd words.txt o && cat o
+xxd words.txt | xxd -r
+xxd -s 5 nonl.txt | xxd -r | xxd
+xxd -g 0 words.txt | xxd -r
+xxd words.txt | xxd -r -s 4 | xxd -l 20
+printf "00000003: 5858\n" > p && xxd -r p a.txt && cat a.txt
+printf "00000010: 41\n00000000: 42\n" | xxd -r
+printf "616263 64\n0a" | xxd -r -p
+tr -d "a-z" < words.txt | xxd -a
+printf "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0x" | xxd -a
+xxd nosuch.txt
+# checksums
+md5sum words.txt nums.txt > l && md5sum -c l
+md5sum words.txt nums.txt > l && md5sum -c --quiet l
+md5sum words.txt nums.txt > l && md5sum -c --status l
+sha1sum words.txt > l && sha256sum -c l
+md5sum -c words.txt
+md5sum -c empty.txt
+md5sum --tag words.txt > l && md5sum -c l
+md5sum --tag words.txt nums.txt
+md5sum -b words.txt
+md5sum -b words.txt > l && md5sum -c l
+(md5sum words.txt && echo junk) > l && md5sum -c l
+(md5sum words.txt && echo junk) > l && md5sum -c --strict l
+(md5sum words.txt && echo junk) > l && md5sum -c -w l
+md5sum words.txt nums.txt > l && rm nums.txt && md5sum -c l
+md5sum words.txt nums.txt > l && rm nums.txt && md5sum -c --ignore-missing l
+md5sum words.txt > l && rm words.txt && md5sum -c --ignore-missing l
+md5sum words.txt > l && cp nums.txt words.txt && md5sum -c l
+md5sum words.txt > l && cp nums.txt words.txt && md5sum -c --status l
+md5sum -z words.txt | tr "\0" "!"  ==>  md5sum -z --text words.txt | tr "\0" "!"
+md5sum --status words.txt
+md5sum -c -b words.txt
+md5sum --nosuch words.txt
+md5sum nosuch.txt words.txt  ==>  md5sum --text nosuch.txt words.txt
+# cmp
+[o] cmp a.txt b.txt 2 4  ==>  cmp a.txt b.txt 2 4 | sed s/char/byte/
+[o] cmp -i 4:3 a.txt b.txt  ==>  cmp -i 4:3 a.txt b.txt | sed s/char/byte/
+cmp -i 1k a.txt b.txt
+cmp -b a.txt b.txt
+cmp -lb nonl.txt crlf.txt
+cmp -lb bin.dat words.txt
+cmp -n x a.txt b.txt
+cmp a.txt b.txt 1 2 3
+cmp --nosuch a.txt b.txt
+cmp -s a.txt nosuch.txt
+cmp
+# comm
+comm --total a.txt b.txt
+comm --total -12 a.txt b.txt
+comm --output-delimiter=: a.txt b.txt
+comm --output-delimiter="" words.txt empty.txt
+comm --check-order words.txt empty.txt
+comm --check-order words.txt words.txt
+comm words.txt words.txt
+comm --nocheck-order words.txt nums.txt
+comm words.txt nums.txt
+comm -123 words.txt nums.txt
+comm a.txt
+comm a.txt b.txt nums.txt
+tr "\n" "\0" < empty.txt > z && comm -z z z
+[o] comm -q a.txt b.txt
+# paste
+paste -d "" a.txt b.txt
+paste -d "\0" a.txt b.txt
+paste -d ",\n" a.txt b.txt nums.txt
+tr "\n" "\0" < nums.txt > z && paste -z z z | tr "\0" "\n"
+tr "\n" "\0" < nums.txt > z && paste -zs z | tr "\0" "!"
+paste -q a.txt
+
+# ---- the file commands: options, what is refused, paths ----
+# ls
+ls -I "*.txt"
+ls -I "*.txt" -I "s*"
+ls --hide="*.txt"
+ls -a --hide="*.txt" sub
+ls -B
+ls -m
+ls -m -w 20
+ls -Q
+ls -Q sub
+ls -1Q -p
+ls -v
+touch f10 f9 f1 && ls -v f*
+touch f10 f9 f1 && ls -1v --sort=version f*
+ls --sort=size
+ls --sort=extension
+ls --sort=none sub
+ls --sort=x
+ls --format=commas
+ls --format=single-column
+ls --format=x
+ls --indicator-style=slash
+ls --indicator-style=x
+ls -w x
+ls -w 0 -C
+ls -f sub
+ls -C -1
+ls -l -1 sub | wc -l
+ls -m -1
+ls --time=x
+ls --time-style=x -l
+ls --color=x
+ls --nosuch
+touch -d 2020-01-01 a.txt && touch -d 2021-01-01 b.txt && ls -t a.txt b.txt
+touch -a -d 2030-01-01 a.txt && touch -a -d 2031-01-01 b.txt && ls -tu a.txt b.txt
+touch -a -d 2030-01-01 a.txt && touch -a -d 2031-01-01 b.txt && ls --time=atime -t a.txt b.txt
+[e] ls nosuch sub
+[p] ls -R sub
+[p] ls -1R sub nosuch
+# stat, du, basename, dirname, realpath, readlink, chmod
+stat -c "%n %s %F" words.txt sub empty.txt
+stat -c "%n\n" words.txt
+stat --printf "%n\n%s\n" words.txt
+stat -c "%10s|%-10s|%.3n|" words.txt
+stat -c "%a %A" words.txt
+stat -c %f words.txt sub
+stat -c "%h" words.txt
+[e] stat
+[e] stat nosuch.txt words.txt
+[e] stat -q words.txt
+du -a -s sub
+[e] du -d x sub
+[e] du -B 0 sub
+[e] du -B x sub
+[e] du nosuch
+[e] du --nosuch
+[p] du -b sub/a.txt
+[p] du -ab sub | sort
+[p] du -ab --exclude="*.log" sub | sort
+[p] du -abS sub | sort
+[p] du -ab -t 15 sub | sort
+[p] du -ab -t -15 sub | sort
+[p] du -cb sub/a.txt words.txt
+[p] du -b -0 sub/a.txt words.txt | tr "\0" "!"
+printf "words.txt\0nums.txt\0" > z && du -b --files0-from=z
+[e] df nosuch
+[e] df --nosuch
+basename -z a/b | tr "\0" "!"
+basename -az a/b c/d | tr "\0" "!"
+basename a b c
+basename
+basename -s .txt -a a.txt b.txt
+dirname -z a/b c/d | tr "\0" "!"
+dirname
+[e] dirname -q a
+[e] realpath nosuch/x
+[e] realpath -e nosuch.txt
+[e] realpath
+[e] realpath -q nosuch/x
+realpath -m nosuch/x | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  realpath -m nosuch/x | sed "s,.*/unix-[a-z]*/,,"
+realpath nosuch.txt | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  realpath nosuch.txt | sed "s,.*/unix-[a-z]*/,,"
+realpath sub/../words.txt | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  realpath sub/../words.txt | sed "s,.*/unix-[a-z]*/,,"
+[p] realpath --relative-to=sub words.txt sub/deep/b.log sub
+[p] realpath --relative-to=. sub/deep/../a.txt
+[p] realpath --relative-base=sub sub/a.txt sub/deep sub | sed "s,.*/unix-[a-z]*/,,"  ==>  realpath --relative-base=sub sub/a.txt sub/deep sub | sed "s,.*/unix-[a-z]*/,,"
+[p] realpath -z --relative-to=. sub words.txt | tr "\0" "!"
+[e] readlink words.txt
+[e] readlink nosuch
+[e] readlink -e nosuch
+[e] readlink -f nosuch/x
+[e] readlink -f nosuch
+[e] readlink -m nosuch/x
+[e] readlink
+readlink -v words.txt 2>&1 | sed "s/^[^:]*: //"
+readlink -f words.txt | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  readlink -f words.txt | sed "s,.*/unix-[a-z]*/,,"
+readlink -nf words.txt | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  readlink -nf words.txt | sed "s,.*/unix-[a-z]*/,,"
+[p] ln -s words.txt l && readlink l && readlink -n l && readlink -z l | tr "\0" "!"
+[p] ln -s sub d && realpath --relative-to=. d/a.txt d
+[p] ln -s sub d && realpath -s --relative-to=. d/a.txt d
+ln -s sub d && readlink -f d/deep/../a.txt | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  ln -s sub d && readlink -f d/deep/../a.txt | sed "s,.*/unix-[a-z]*/,,"
+[e] ln -s nosuch l && readlink -e l
+ln -s nosuch l && readlink -m l | tr "\\\\" / | sed "s,.*/unix-[a-z]*/,,"  ==>  ln -s nosuch l && readlink -m l | sed "s,.*/unix-[a-z]*/,,"
+chmod -v a-w words.txt && stat -c %a words.txt
+chmod -c a-w words.txt && chmod -c a-w words.txt && chmod -v u+w words.txt
+chmod -w words.txt && stat -c %A words.txt
+[e] chmod -q 644 words.txt
+[e] chmod --nosuch 644 words.txt
+[e] chmod 644
+[e] chmod 644 nosuch
+chmod -f 644 nosuch
+[e] chmod xyz words.txt
+chmod -R a-w sub && stat -c "%a" sub/a.txt sub/deep/b.log
+chmod 444 words.txt -v | sed "s/ (.*//"
+file -b words.txt empty.txt sub
+cat words.txt | file -
+[e] file
+[e] file -q words.txt
+
+# ---- the commands that came later: fold, od, expr, test, truncate, shuf, mktemp, split, column ----
+# fold
+fold -w 5 words.txt
+fold -w 7 -s words.txt
+fold -5 words.txt
+fold -b -w 3 tabs.txt
+fold -w 9 tabs.txt
+fold -s -w 9 tabs.txt
+fold -w 4 crlf.txt
+fold -w 3 nonl.txt
+fold -w 100 words.txt
+cat words.txt | fold -w 6
+[e] fold -w 0 words.txt
+[e] fold -w x words.txt
+[e] fold -q words.txt
+[e] fold nosuch.txt words.txt
+printf "aaa bbb ccc ddd\n" | fold -s -w 8
+printf "aaaaaaaaaaaa bbb\n" | fold -s -w 5
+printf "a\tb\tc\n" | fold -w 10
+printf "abc\bd\n" | fold -w 3
+# od
+od words.txt
+od -c words.txt
+od -a nums.txt
+od -b nums.txt
+od -x nums.txt
+od -d nums.txt
+od -s bin.dat
+od -i bin.dat
+od -l bin.dat
+od -t x1 bin.dat
+od -t x1z words.txt
+od -t x2z -t c nums.txt
+od -t d1 -t u1 bin.dat
+od -t d2 -t u2 -t o2 -t x2 bin.dat
+od -t d4 -t u4 -t x4 -t o4 bin.dat
+od -t d8 -t u8 -t x8 -t o8 bin.dat
+od -t dC -t dS -t dI -t dL bin.dat
+od -t a -t c -t x1 bin.dat
+od -t ax1 -t cz nums.txt
+od -An -t x1 nums.txt
+od -Ad -t x1 words.txt
+od -Ax -t x1 words.txt
+od -j 3 -N 10 -c words.txt
+od -j 0x10 -N 010 -c words.txt
+od -N 5 -t x4 words.txt
+od -w4 -t x1 nums.txt
+od -w8 -c words.txt
+od -w -t x1 words.txt
+od -v -t x1 empty.txt
+od empty.txt
+od -c crlf.txt utf8.txt
+printf "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | od -c
+printf "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | od -v -t x1
+printf "\000\000\200\077\000\000\000\100\315\314\314\075\000\000\200\177" | od -t fF
+printf "\000\000\200\077\000\000\000\100\315\314\314\075\000\000\200\177" | od -f
+printf "\000\000\000\000\000\000\360\077\232\231\231\231\231\231\271\077" | od -t fD
+printf "\000\000\000\000\000\000\360\077\232\231\231\231\231\231\271\077\001" | od -t f8 -t x1
+printf "\001\000\000\000\000\000\000\000\377\377\377\377\377\377\357\177" | od -t fD
+printf "\001\000\000\000\377\377\177\177\000\000\000\200\000\000\300\177" | od -t f4
+od --endian=big -t x2 words.txt
+od --endian=big -t d4 bin.dat
+[e] od -t q words.txt
+[e] od -t x3 words.txt
+[e] od -A q words.txt
+[e] od -j x words.txt
+[e] od -j 100000 words.txt
+[e] od nosuch.txt
+[e] od --nosuch
+od -w3 -t x2 nums.txt 2>&1
+# expr
+expr 1 + 2
+expr 2 "*" 3 + 4
+expr "(" 2 + 3 ")" "*" 4
+expr 7 / 2
+expr 7 % 3
+expr -7 / 2
+expr 5 - 10
+expr 1 "<" 2
+expr 2 "<" 10
+expr abc "<" abd
+expr 10 "<" 9
+expr a = a
+expr a != a
+expr 3 ">=" 3
+expr 0 "|" 5
+expr "" "|" ""
+expr 0 "|" 0
+expr a "|" b
+expr 3 "&" 4
+expr 3 "&" 0
+expr "" "&" 4
+expr 1 "|" 1 / 0
+expr 0 "&" 1 / 0
+expr abcde : abc
+expr abcde : "a.*e"
+expr abcde : bcd
+expr abcde : "a\(.*\)e"
+expr abcde : "x\(.*\)"
+expr abc : "\(.\)\(.\)"
+expr length hello
+expr length ""
+expr substr hello 2 3
+expr substr hello 0 3
+expr substr hello 4 10
+expr substr hello a 3
+expr index hello l
+expr index hello xyz
+expr match hello "h.l"
+expr + length
+expr + 5 + 3
+expr 00
+expr -0
+expr ""
+expr a
+expr 99999999999999999999 + 1
+[e] expr 1 / 0
+[e] expr 1 % 0
+[e] expr a + 1
+[e] expr 1 +
+[e] expr
+[e] expr 1 2
+[e] expr "(" 1
+[e] expr ")"
+[e] expr 1 + "*"
+[e] expr a : "\("
+expr -- 1 + 1
+expr 3 + -2
+expr 1 = 1 "&" 2 = 2
+expr 5 "*" "(" 3 - 1 ")" / 2 % 3
+# test
+test && echo yes || echo no
+[t] test "" && echo yes || echo no
+[t] test a && echo yes || echo no
+[t] test -n a && echo yes || echo no
+[t] test -z a && echo yes || echo no
+[t] test ! a && echo yes || echo no
+[t] test a = a && echo yes || echo no
+[t] test a = b && echo yes || echo no
+[t] test a != b && echo yes || echo no
+[t] test 2 -lt 10 && echo yes || echo no
+[t] test 10 -lt 2 && echo yes || echo no
+[t] test 2 -eq 2 -a 3 -gt 1 && echo yes || echo no
+[t] test 2 -eq 3 -o 3 -gt 1 && echo yes || echo no
+[t] test ! 2 -eq 3 && echo yes || echo no
+[t] test -e words.txt && echo yes || echo no
+[t] test -e nosuch && echo yes || echo no
+[t] test -f words.txt && echo yes || echo no
+[t] test -f sub && echo yes || echo no
+[t] test -d sub && echo yes || echo no
+[t] test -d words.txt && echo yes || echo no
+[t] test -s words.txt && echo yes || echo no
+[t] test -s empty.txt && echo yes || echo no
+[t] test -r words.txt -a -w words.txt && echo yes || echo no
+[t] test -L words.txt && echo yes || echo no
+[t] test -x sub && echo yes || echo no
+[t] test words.txt -ef words.txt && echo yes || echo no
+[t] test words.txt -ef nums.txt && echo yes || echo no
+[t] test words.txt -nt nosuch && echo yes || echo no
+[t] test nosuch -ot words.txt && echo yes || echo no
+[t] test words.txt -nt words.txt && echo yes || echo no
+[t] test "(" a = b ")" && echo yes || echo no
+[t] test ! "(" a = b -o c = c ")" && echo yes || echo no
+[t] test -n = -n && echo yes || echo no
+[e] test a b
+[e] test a b c
+[e] test 1 -eq x
+[e] test a = a b
+# our commands all answer --help with their help; test itself takes it for a word that is not empty
+[x] test --help
+[t] [ a = a ] && echo yes || echo no
+[t] [ -f words.txt -a ! -d words.txt ] && echo yes || echo no
+[t] [ a = b ] && echo yes || echo no
+[e] [ a = a
+[t] [ ] && echo yes || echo no
+test -f words.txt && echo yes
+test -f nosuch || echo no
+# truncate
+truncate -s 5 words.txt && wc -c words.txt
+truncate -s 200 words.txt && wc -c words.txt && tail -c 3 words.txt | od -An -c
+truncate -s +10 nums.txt && wc -c nums.txt
+truncate -s -3 nums.txt && cat nums.txt
+truncate -s -3000 nums.txt && wc -c nums.txt
+truncate -s "<5" words.txt && wc -c words.txt
+truncate -s "<500" words.txt && wc -c words.txt
+truncate -s ">500" words.txt && wc -c words.txt
+truncate -s /10 words.txt && wc -c words.txt
+truncate -s %10 words.txt && wc -c words.txt
+truncate -s 1K new.bin && wc -c new.bin
+truncate -s 2KB new.bin && wc -c new.bin
+truncate -s 0 a.txt b.txt && wc -c a.txt b.txt
+truncate -r nums.txt words.txt && wc -c words.txt
+truncate -r nums.txt -s +1 words.txt && wc -c words.txt
+truncate -c -s 5 nosuch.bin & ls nosuch.bin 2>nul | wc -l  ==>  truncate -c -s 5 nosuch.bin ; ls nosuch.bin 2>/dev/null | wc -l
+truncate --size=7 --no-create words.txt && wc -c words.txt
+[e] truncate words.txt
+[e] truncate -s 5
+[e] truncate -s x words.txt
+[e] truncate -s /0 words.txt
+[e] truncate -r nums.txt -s 5 words.txt
+[e] truncate -r nosuch -s +5 words.txt
+[e] truncate -s 5 sub
+[e] truncate -q -s 5 words.txt
+[e] truncate -s 99999999999999999999 words.txt
+# shuf
+shuf words.txt | sort
+shuf -n 3 words.txt | wc -l
+shuf -n 0 words.txt | wc -l
+shuf -n 100 words.txt | sort
+shuf -e a b c | sort
+shuf -e | wc -l
+shuf -i 1-10 | sort -n
+shuf -i 5-4 | wc -l
+shuf -i 1-1000000000000 -n 3 | wc -l
+shuf -i 7-7
+shuf -r -n 5 -e a | sort
+shuf -r -n 20 -i 1-3 | sort -u
+shuf -z words.txt | tr "\0" "\n" | sort
+shuf -o out.txt words.txt && sort out.txt
+shuf -o words.txt words.txt && sort words.txt
+shuf nonl.txt | sort
+shuf empty.txt | wc -c
+cat nums.txt | shuf | sort -n
+shuf -n 2 -n 1 words.txt | wc -l
+[e] shuf -i 5-3
+[e] shuf -i x
+[e] shuf -n x words.txt
+[e] shuf -e a -i 1-2
+[e] shuf words.txt nums.txt
+[e] shuf nosuch.txt
+[e] shuf -r -n 3 empty.txt
+[e] shuf -q words.txt
+[e] shuf -i 1-2 extra
+# mktemp
+mktemp -u fooXXX | tr -d "\r\n" | wc -c
+mktemp fooXXXXXX | tr -d "\r\n" | wc -c
+mktemp fooXXXXXX >nul && ls foo* | wc -l  ==>  mktemp fooXXXXXX >/dev/null && ls foo* | wc -l
+mktemp -d dirXXXXXX >nul && find . -maxdepth 1 -type d -name "dir*" | wc -l  ==>  mktemp -d dirXXXXXX >/dev/null && find . -maxdepth 1 -type d -name "dir*" | wc -l
+mktemp aXXXb.txt | cut -c1,5-
+mktemp --suffix=.log aXXXX | cut -c1,6-
+mktemp -p sub tXXXXXX | cut -c1-5 | tr "\\\\" /  ==>  mktemp -p sub tXXXXXX | cut -c1-5
+mktemp -u XXX | tr -d "\r\n" | wc -c
+[e] mktemp fooXX
+[e] mktemp foo
+[e] mktemp --suffix=.log aXXXb
+[e] mktemp --suffix=a/b aXXX
+[e] mktemp a b
+[e] mktemp nosuchdir/fooXXXXXX
+[e] mktemp -d nosuchdir/fooXXXXXX
+mktemp -q nosuchdir/fooXXXXXX 2>&1 | wc -c
+[e] mktemp -z
+[e] mktemp -t a/bXXXXXX
+# split
+split -l 3 words.txt && wc -l x* && cat xaa
+split -l 3 words.txt p. && ls p.*
+split -b 20 words.txt && wc -c x*
+split -b 20 -d words.txt && ls x*
+split -b 20 -x words.txt && ls x*
+split -b 2 -a 1 nums.txt 2>nul & ls x* | wc -l  ==>  split -b 2 -a 1 nums.txt 2>/dev/null ; ls x* | wc -l
+split -b 30 -a 3 words.txt && ls x*
+split -b 30 --numeric-suffixes=8 words.txt && ls x*
+split -b 30 --additional-suffix=.part words.txt && ls x*
+split -C 20 words.txt && wc -c x* && cat xab
+split -C 5 words.txt && wc -c x* | tail -1 && cat xaa xab xac
+split -n 3 words.txt && wc -c x*
+split -n 4 -d words.txt && wc -c x*
+split -n l/3 words.txt && wc -l x* && cat xab
+split -n r/3 words.txt && wc -l x* && cat xab
+split -n 200 -e nums.txt && ls x* | wc -l
+split -n l/200 -e nums.txt && ls x* | wc -l
+split -n 12 nums.txt && ls x* | head -3 && ls x* | wc -l
+split -2 nums.txt && ls x* | wc -l
+split -l 1 --verbose a.txt | head -2
+cat words.txt | split -l 5 - q && wc -l q*
+split -l 4 nonl.txt && cat x* | cmp - nonl.txt && echo same
+split -b 7 bin.dat && cat x* | cmp - bin.dat && echo same
+split -l 1000 empty.txt & ls x* 2>nul | wc -l  ==>  split -l 1000 empty.txt ; ls x* 2>/dev/null | wc -l
+split crlf.txt && cmp xaa crlf.txt && echo same
+[e] split -l 0 words.txt
+[e] split -b 0 words.txt
+[e] split -b x words.txt
+[e] split -l 2 -b 3 words.txt
+[e] split -n 0 words.txt
+[e] split -n x/3 words.txt
+[e] split -a x words.txt
+[e] split -n 30 -a 1 words.txt
+[e] split nosuch.txt
+[e] split words.txt a b
+[e] split --additional-suffix=a/b words.txt
+[e] split -q words.txt
+[e] split --numeric-suffixes=x words.txt
+[e] split -l 3 words.txt words.txt
+# column
+column -t data.csv
+column -t -s , data.csv
+column -t -s , -o " | " data.csv
+column -t words.txt
+column -t tabs.txt
+column -c 40 words.txt
+column -c 40 -x words.txt
+column -c 30 nums.txt
+column -c 8 nums.txt
+column words.txt
+column -x words.txt
+cat words.txt | column -t
+printf "a,,b\n,c\nd\n" | column -t -s ,
+printf "a b\n\n  \nc d e\n" | column -t
+printf "  lead x\n" | column -t
+printf "a:b;c\n1:2;3\n" | column -t -s ":;"
+column -t empty.txt | wc -c
+column -c 0 words.txt
+[e] column -c x words.txt
+[e] column -q words.txt
+[e] column nosuch.txt

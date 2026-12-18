@@ -32,8 +32,10 @@ and workload with any measurements.
 
 ## Publish
 
-Push a version tag only for a reviewed commit. The release workflow builds a
-**draft**. Review its files and notes, including the two Required Notice lines
+Push a version tag only for a reviewed commit. The release workflow runs every
+CI check on that commit. If all pass, it puts the files they tested in a
+**draft**, with a signed record of the run that built them. Confirm that record with
+`gh attestation verify dist\cmd-rs-x64.exe --repo phoenixxlabs/cmd-rs`. Review the draft's files and notes, including the two Required Notice lines
 from [LICENSE](../LICENSE). Verify the SHA-256 digest and size of each executable.
 Check the Setup options, review screen, home directory, shortcuts, profile JSON and removal in a disposable Windows account. Confirm that a custom user ComSpec survives setup and removal.
 Use **Launch cmd-rs** in a fresh classic console with VT processing initially off. Check the welcome for literal escape sequences, then resize before typing the first command.
@@ -53,20 +55,27 @@ The sync checks both architectures and their GitHub digests before advancing
 `https://cdn.phoenixxlabs.com/cmd-rs/latest.json`. Private releases stay on GitHub.
 After a public release, compare the live manifest with the GitHub asset digests.
 
-## Offline update tests
+## Offline update and Setup tests
 
-[The update harness](../tests/self_update.py) uses a controlled fixture for the
-0.1.99 to 0.2.6 transition. The fixture directory contains `seed` and `release`
-subfolders with both architecture-specific builds. Compile
-[release_fixture.cs](../tests/release_fixture.cs) as `GitHub CLI/gh.exe` and
-[release_probe.cs](../tests/release_probe.cs) as `probe.exe` inside that
-directory. Use the Windows .NET Framework C# compiler. Keep the test directory
-outside Windows and separate from the real GitHub CLI installation.
+These run in temporary folders. They change no installation, registry value or
+profile, and contact no server. CI runs them on the packaged files.
 
-Copy `src/unix/update.ps1` into the fixture root and keep `tests/console/conpty.py`
-alongside the tests. Run `python tests/update_cdn.py PATH_TO_FIXTURE` to simulate
-the two transports without contacting either service.
+```powershell
+python -B tests/update_fixture.py dist/cmd-rs-x64.exe dist/cmd-rs-x86.exe target/updates
+python -B tests/self_update.py target/updates
+python -B tests/update_cdn.py target/updates
+python -B tests/installer_private.py dist/cmd-rs-x64.exe dist/cmd-rs-x86.exe
+```
 
-Run `python tests/self_update.py PATH_TO_FIXTURE` in a disposable guest. The
-fixture exercises failures and rollback without GitHub credentials. Test the
-real release metadata and asset downloads separately.
+[The fixture](../tests/update_fixture.py) needs a new folder outside Windows. It
+compiles [a stand-in for GitHub CLI](../tests/release_fixture.cs) and
+[one for a newer release](../tests/release_probe.cs), version 99.0.0, with the C#
+compiler of the Windows .NET Framework. [The update harness](../tests/self_update.py)
+then updates the two builds under test, including failures and rollback.
+[The transport checks](../tests/update_cdn.py) replace the web requests of the
+embedded script. [The Setup checks](../tests/installer_private.py) compile Setup
+against private folders and a private registry file.
+
+Test the real release metadata and asset downloads separately. Run
+[sandbox-setup.ps1](../tests/sandbox-setup.ps1) in Windows Sandbox for the
+released Setup file itself.

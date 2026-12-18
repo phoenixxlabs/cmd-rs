@@ -81,6 +81,9 @@ pub struct Shell {
     pub errorlevel: i32,
     pub batch: Vec<Batch>,
     pub for_vars: Vec<(char, String)>,
+    /// Where the variables of the running batch file or label start. Those of the loop that called it are
+    /// seen only inside a loop of its own (`for %%. in (.) do echo %%i`).
+    pub for_base: usize,
     pub dir_stack: Vec<(String, Option<crate::builtin::network::Drive>)>,
     /// Linux-style conveniences are active for the command being run.
     pub bridge: bool,
@@ -107,6 +110,8 @@ pub struct Shell {
     pub verify: bool,
     /// The next batch file is entered with CALL: control comes back afterwards.
     pub calling: bool,
+    /// started by a batch file for a side of a pipe or a FOR /F (the internal switch /SCRIPT)
+    pub scripted: bool,
     /// Something may have written to disk since the running batch file was last checked for edits.
     pub fs_touched: bool,
     pub cp: u32,
@@ -145,6 +150,110 @@ pub fn split_args(s: &str) -> Vec<String> {
     }
     out
 }
+
+/// The options of FOR /F: `eol=c skip=n delims=xyz tokens=1,2,5-7* usebackq`.
+struct LineOpts {
+    eol: Option<char>,
+    skip: usize,
+    delims: Vec<char>,
+    tokens: Vec<usize>,
+    rest: bool,
+    backq: bool,
+}
+
+impl LineOpts {
+    /// The error is what is left of the options from the point where they stop making sense.
+    fn parse(opts: &str) -> Result<LineOpts, &str> {
+        let mut o = LineOpts { eol: Some(';'), skip: 0, delims: vec![' ', '\t'], tokens: vec![1], rest: false, backq: false };
+        let mut left = opts;
+        loop {
+            left = left.trim_start_matches([' ', '\t']);
+            if left.is_empty() {
+                return Ok(o);
+            }
+            let after = |word: &str| left.get(..word.len()).filter(|s| s.eq_ignore_ascii_case(word)).map(|_| &left[word.len()..]);
+            if let Some(t) = after("eol=") {
+                o.eol = t.chars().next();
+                left = &t[o.eol.map_or(0, char::len_utf8)..];
+            } else if let Some(t) = after("skip=") {
+                let (n, t) = Self::number(t)?;
+                o.skip = n;
+                left = t;
+            } else if let Some(t) = after("delims=") {
+                // everything up to the next blank; a blank that ends the options is a delimiter too
+                let end = t.char_indices().find(|&(i, c)| c == ' ' && i + 1 < t.len()).map_or(t.len(), |(i, _)| i);
+                o.delims = t[..end].chars().collect();
+                left = &t[end..];
+            } else if let Some(t) = after("tokens=") {
+                left = o.positions(t)?;
+            } else if let Some(t) = after("useback") {
+                o.backq = true;
+                left = t.strip_prefix(['q', 'Q']).unwrap_or(t);
+            } else {
+                return Err(left);
+            }
+        }
+    }
+
+    /// A count above zero, read as C does: blanks in front, then decimal, `0x` or octal.
+    fn number(t: &str) -> Result<(usize, &str), &str> {
+        let d = t.trim_start_matches([' ', '\t']);
+        let digits = d.strip_prefix(['+', '-']).unwrap_or(d);
+        let (radix, body) = match digits.as_bytes() {
+            [b'0', b'x' | b'X', ..] => (16, &digits[2..]),
+            [b'0', ..] => (8, digits),
+            _ => (10, digits),
+        };
+        let end = body.find(|c: char| !c.is_digit(radix)).unwrap_or(body.len());
+        if end == 0 {
+            return Err(t);
+        }
+        let n = usize::from_str_radix(&body[..end], radix).unwrap_or(usize::MAX).min(i32::MAX as usize);
+        if n == 0 || d.starts_with('-') {
+            return Err(&body[end..]);
+        }
+        Ok((n, &body[end..]))
+    }
+
+    fn positions<'t>(&mut self, mut t: &'t str) -> Result<&'t str, &'t str> {
+        (self.tokens, self.rest) = (Vec::new(), false);
+        while !t.is_empty() {
+            if let Some(end) = t.strip_prefix('*') {
+                self.rest = true;
+                t = end;
+                break;
+            }
+            let (from, left) = Self::number(t)?;
+            let (to, left) = match left.strip_prefix('-') {
+                Some(end) => Self::number(end)?,
+                None => (from, left),
+            };
+            // cmd can hold 31, and passes over a range that runs further or backwards
+            if to <= 31 {
+                self.tokens.extend(from..=to);
+            }
+            t = left;
+            if let Some(next) = t.strip_prefix(',') {
+                t = next;
+            } else if !t.starts_with('*') {
+                break;
+            }
+        }
+        Ok(t)
+    }
+}
+
+/// What is said about a `%~` that names no argument. `rest` is the line from there on.
+pub fn bad_operator(rest: &str) -> String {
+    format!(
+        "The following usage of the path operator in batch-parameter\r\nsubstitution is invalid: {rest}\r\n\r\nFor valid formats type CALL /? or FOR /?"
+    )
+}
+
+/// How much of the stack nested CALLs may fill before they are taken for endless recursion. It allows
+/// some three times the depth cmd.exe reaches, and leaves half of the stack (see build.rs) to the command
+/// that runs at the bottom.
+const CALL_STACK: usize = 4 << 20;
 
 pub fn console_cp() -> u32 {
     match unsafe { GetConsoleOutputCP() } {
@@ -199,6 +308,7 @@ impl Shell {
             errorlevel: 0,
             batch: Vec::new(),
             for_vars: Vec::new(),
+            for_base: 0,
             dir_stack: Vec::new(),
             bridge: false,
             bridge_mode: 1,
@@ -217,6 +327,7 @@ impl Shell {
             no_newline: false,
             verify: false,
             calling: false,
+            scripted: false,
             fs_touched: false,
             cp: console_cp(),
             extra: [INVALID_HANDLE_VALUE; 10],
@@ -407,9 +518,12 @@ impl Shell {
                     return 1;
                 };
                 let mut r = 0;
-                for c in cmds {
+                for (k, c) in cmds.iter().enumerate() {
                     r = self.exec(c);
                     if self.unwind.is_some() {
+                        if k + 1 < cmds.len() {
+                            r = self.passed_over(r);
+                        }
                         break;
                     }
                 }
@@ -419,7 +533,7 @@ impl Shell {
             Node::Seq(a, b) => {
                 let r = self.exec(a);
                 if self.unwind.is_some() {
-                    return r;
+                    return self.passed_over(r);
                 }
                 self.exec(b)
             }
@@ -438,6 +552,8 @@ impl Shell {
                     // `||` is where a failing built-in's result becomes ERRORLEVEL
                     self.errorlevel = r;
                     self.exec(b)
+                } else if r != 0 {
+                    self.passed_over(r)
                 } else {
                     r
                 }
@@ -445,6 +561,27 @@ impl Shell {
             Node::Pipe(_, _) => self.exec_pipe(n),
             Node::If(f) => self.exec_if(f),
             Node::For(f) => self.exec_for(f),
+        }
+    }
+
+    /// What a statement returns when EXIT /B ended the batch file before all of it was done: commands that
+    /// are passed over count as successes, so `exit /b 1 & rem` makes `cmd /c` return 0. ERRORLEVEL is set
+    /// all the same, and is what CALL goes by.
+    fn passed_over(&self, r: i32) -> i32 {
+        if matches!(self.unwind, Some(Unwind::EndBatch)) {
+            0
+        } else {
+            r
+        }
+    }
+
+    /// What CALL returns for a batch file or label that ran: ERRORLEVEL, whatever its last command made of
+    /// itself. `call build.bat || goto failed` depends on it.
+    fn call_result(&self, r: i32) -> i32 {
+        if matches!(self.unwind, Some(Unwind::Abort | Unwind::Exit(_))) {
+            r
+        } else {
+            self.errorlevel
         }
     }
 
@@ -490,6 +627,18 @@ impl Shell {
         if b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && !name.contains('"') {
             return builtin::change_drive(self, b[0] as char);
         }
+        // (a label is only a label unquoted: `":x"` is asked for as a drive, as `1:` is)
+        let quoted_label = b.first() == Some(&b':') && name.contains('"');
+        if quoted_label || b.len() >= 2 && b[1] == b':' && b[0].is_ascii() && !b[0].is_ascii_alphabetic() && !name.contains('"') {
+            errln(&error_text(ERROR_INVALID_DRIVE)); // `1:`, and `::` where a command is wanted
+            if self.calling {
+                self.errorlevel = 1;
+            }
+            return 1;
+        }
+        if b.first() == Some(&b':') {
+            return 0; // `a && :x`: a label is nothing to run
+        }
         if self.bridge {
             // session.cmd is also the explicit launcher for /session. Keep that
             // name available, and reserve the bare word only at our own prompt.
@@ -532,6 +681,30 @@ impl Shell {
         if name.is_empty() {
             return None;
         }
+        let companion = if self.ember() { crate::ember::alias(name).and_then(crate::ember::App::path) } else { None };
+        if companion.is_some() && crate::ember::stands_in(name) {
+            return companion;
+        }
+        Self::search_program(name).or(companion).or_else(|| {
+            // a shell is always to be had, whatever PATH and PATHEXT are
+            let shell = name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("cmd.exe");
+            get_env("ComSpec").filter(|path| shell && is_file(path))
+        })
+    }
+
+    /// Do names and documents go to the programs of the Ember desktop? At its prompts and for what it runs
+    /// with /C, but never for what a batch file does, nor where this shell stands in for cmd.exe.
+    pub fn ember(&self) -> bool {
+        crate::ember::enabled() && (self.bridge_mode >= 2 || self.bridge_mode == 1 && !self.in_batch() && !self.scripted)
+    }
+
+    /// The internal switches a child shell needs to go on as this one does.
+    fn child_switches(&self) -> String {
+        let script = crate::ember::enabled() && self.bridge_mode == 1 && !self.ember();
+        format!("{}{}", if self.bridge { " /BRIDGE" } else { "" }, if script { " /SCRIPT" } else { "" })
+    }
+
+    fn search_program(name: &str) -> Option<String> {
         let exts = Self::pathext();
         let file_part = name.rsplit(['\\', '/']).next().unwrap_or(name);
         let has_ext = file_part.rfind('.').is_some_and(|i| i + 1 < file_part.len());
@@ -586,7 +759,7 @@ impl Shell {
             let full = full_path(&bare);
             if let Some((parent, _)) = full.rsplit_once('\\').filter(|(p, _)| p.len() > 2) {
                 let code = match attrs(parent) {
-                    Some(a) if a & FILE_ATTRIBUTE_DIRECTORY == 0 => Some(ERROR_DIRECTORY),
+                    Some(a) if a & FILE_ATTRIBUTE_DIRECTORY == 0 && !bare.ends_with('\\') => Some(ERROR_DIRECTORY),
                     None if matches!(last_error(), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Some(ERROR_PATH_NOT_FOUND),
                     _ => None,
                 };
@@ -636,7 +809,9 @@ impl Shell {
             }
         }
         let Some(path) = found else {
-            return self.missing_program(name, false);
+            let drive = name.as_bytes().get(1) == Some(&b':');
+            let end = slash.filter(|&i| i > 0 && !drive && !self.bridge).unwrap_or(name.len());
+            return self.missing_program(&name[..end], false);
         };
         let lower = path.to_ascii_lowercase();
         crate::recovery::before_launch(self, &lower, tail);
@@ -669,6 +844,8 @@ impl Shell {
         self.spawn_with_env(app, cmdline, flags, dir, title, show, false, &Placement::default())
     }
 
+    // (each argument is a separate CreateProcess setting; a struct for them would only move the list)
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_with_env(
         &mut self,
         app: Option<&str>,
@@ -832,6 +1009,13 @@ impl Shell {
 
     /// Open a document, script or shortcut with its registered program (`readme.txt`, `tool.py`).
     pub fn shell_open(&mut self, path: &str, params: &str) -> i32 {
+        if params.trim().is_empty() && self.ember() {
+            if let Some((app, argument)) = crate::ember::document(path, None) {
+                if let Some(exe) = app.path() {
+                    return self.launch(&exe, &format!("\"{exe}\" {argument}"));
+                }
+            }
+        }
         type ShellExecuteExW = unsafe extern "system" fn(*mut SHELLEXECUTEINFOW) -> BOOL;
         let f = lazy_fn("shell32.dll", b"ShellExecuteExW\0");
         if f.is_null() {
@@ -964,6 +1148,10 @@ impl Shell {
     fn spawn_stage(&mut self, stage: &Node, pipe_to_rem: bool) -> Option<PROCESS_INFORMATION> {
         if let Node::Simple(c) = stage {
             let name = self.late(&c.name);
+            if name.starts_with(':') {
+                errln(&error_text(ERROR_INVALID_NAME));
+                return None;
+            }
             // Unlike a standalone REM., a suffixed name in a pipe is
             // resolved as a program. REM /? still requests built-in help.
             let built_in = builtin::find(&name);
@@ -999,7 +1187,7 @@ impl Shell {
         }
         let source = show(stage, true);
         let text = if matches!(stage, Node::Block(..)) { self.for_expand(&source).into_owned() } else { self.late(&source) };
-        let bridge = if self.bridge { " /BRIDGE" } else { "" };
+        let bridge = self.child_switches();
         let sink = if pipe_to_rem { " /PIPE:REM" } else { "" };
         let cmdline = format!("\"{}\"{bridge}{sink} /S /D /c\" {text}\"", self.self_exe);
         let exe = self.self_exe.clone();
@@ -1015,7 +1203,7 @@ impl Shell {
     /// Run a command line in a child shell of its own, as C's system() does: an EXIT or a CD there
     /// stays there. Gives the child's exit code.
     pub fn subshell(&mut self, command: &str) -> i32 {
-        let bridge = if self.bridge { " /BRIDGE" } else { "" };
+        let bridge = self.child_switches();
         let line = format!("\"{}\"{bridge} /S /D /c\" {command}\"", self.self_exe);
         self.run_line(&line, &mut || None)
     }
@@ -1031,8 +1219,10 @@ impl Shell {
             SetHandleInformation(wr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
             SetStdHandle(STD_OUTPUT_HANDLE, wr);
         }
-        let bridge = if self.bridge { " /BRIDGE" } else { "" };
-        let cmdline = format!("\"{}\"{bridge} /S /D /c\" {command}\"", self.self_exe);
+        let bridge = self.child_switches();
+        // Unlike a side of a pipe the command is passed on as it is, so the rule for the quotes after /C
+        // applies: `'""my tool" "an arg""'` is how scripts keep the quotes around both.
+        let cmdline = format!("\"{}\"{bridge} /c {command}", self.self_exe);
         let exe = self.self_exe.clone();
         let spawned = self.spawn(Some(&exe), &cmdline, 0, None, None, None);
         unsafe {
@@ -1205,7 +1395,7 @@ impl Shell {
                 let items = split_args(&set);
                 self.for_walk(f, root.trim_end_matches('\\'), &items, *dirs);
             }
-            ForKind::Lines(opts) => self.for_lines(f, &self.late(opts), &set),
+            ForKind::Lines(opts) => self.for_lines(f, opts, &set),
         }
         self.loop_ret
     }
@@ -1240,76 +1430,18 @@ impl Shell {
     }
 
     fn for_lines(&mut self, f: &ForNode, opts: &str, set: &str) {
-        // options: eol=c skip=n delims=xyz tokens=1,2,5-7* usebackq
-        let mut eol = Some(';');
-        let mut skip = 0usize;
-        let mut delims: Vec<char> = vec![' ', '\t'];
-        let mut tokens: Vec<usize> = vec![1];
-        let mut rest = false;
-        let mut backq = false;
-        let o: Vec<char> = opts.chars().collect();
-        let mut i = 0;
-        while i < o.len() {
-            if o[i] == ' ' || o[i] == '\t' {
-                i += 1;
-                continue;
+        let LineOpts { eol, skip, delims, mut tokens, rest, backq } = match LineOpts::parse(opts) {
+            Ok(o) => o,
+            Err(at) => {
+                errln(&format!("{at}\" was unexpected at this time."));
+                return;
             }
-            let tail: String = o[i..].iter().collect();
-            let low = tail.to_ascii_lowercase();
-            if low.starts_with("eol=") {
-                eol = o.get(i + 4).copied();
-                i += 5;
-            } else if low.starts_with("skip=") {
-                let n: String = o[i + 5..].iter().take_while(|c| !c.is_whitespace()).collect();
-                skip = parse_int(&n).unwrap_or(0).max(0) as usize;
-                i += 5 + n.chars().count();
-            } else if low.starts_with("delims=") {
-                // everything up to the next blank; a blank that ends the options string is a delimiter too
-                let mut j = i + 7;
-                delims.clear();
-                while j < o.len() {
-                    if o[j] == ' ' && j + 1 < o.len() {
-                        break;
-                    }
-                    delims.push(o[j]);
-                    j += 1;
-                }
-                i = j;
-            } else if low.starts_with("tokens=") {
-                let spec: String = o[i + 7..].iter().take_while(|c| !c.is_whitespace()).collect();
-                tokens.clear();
-                rest = false;
-                for part in spec.split(',') {
-                    let mut part = part;
-                    if let Some(p) = part.strip_suffix('*') {
-                        rest = true;
-                        part = p;
-                    }
-                    if part.is_empty() {
-                        continue;
-                    }
-                    match part.split_once('-') {
-                        Some((a, b)) => {
-                            let (a, b) = (a.parse::<usize>().unwrap_or(1), b.parse::<usize>().unwrap_or(1));
-                            tokens.extend(a..=b.max(a).min(31));
-                        }
-                        None => tokens.push(part.parse::<usize>().unwrap_or(1)),
-                    }
-                }
-                i += 7 + spec.chars().count();
-            } else if low.starts_with("usebackq") {
-                backq = true;
-                i += 8;
-            } else {
-                i += 1;
-            }
-        }
+        };
         let text = set.trim();
         let wrapped = |q: char| text.len() >= 2 && text.starts_with(q) && text.ends_with(q);
         let inner = || text[1..text.len() - 1].to_string();
         // CMD selects a set of positions, binding the results left to right.
         // Repeated positions still reserve variable slots.
-        tokens.retain(|&t| (1..=31).contains(&t));
         if tokens.is_empty() && !rest {
             return;
         }
@@ -1325,7 +1457,7 @@ impl Shell {
         for source in sources {
             let input = if command {
                 let data = self.capture(&source);
-                io::decode(&data, self.cp)
+                io::decode(&data, io::code_page())
             } else if literal {
                 source
             } else {
@@ -1341,7 +1473,7 @@ impl Shell {
                 if data.is_ascii() {
                     String::from_utf8(data).unwrap_or_default()
                 } else {
-                    io::decode(&data, self.cp)
+                    io::decode(&data, io::code_page())
                 }
             };
             for raw in input.split('\n').skip(skip) {
@@ -1432,6 +1564,7 @@ impl Shell {
     /// The next line of the running batch file, or `None` at its end.
     fn batch_line(&mut self) -> Option<String> {
         let cp = self.cp;
+        io::use_code_page(cp);
         let touched = std::mem::take(&mut self.fs_touched);
         let b = self.batch.last_mut()?;
         // The file may have been edited while it runs (cmd re-reads it for every line). Look again when
@@ -1519,18 +1652,38 @@ impl Shell {
                 }
                 break;
             };
-            let expanded = self.percent_expand(&first);
             // where the last line read begins, when the statement runs over more than one
             let mut last_at: Option<usize> = None;
+            let mut bad = None;
+            let expanded = self.expand_line(&first).unwrap_or_else(|rest| {
+                bad = Some((first.clone(), rest));
+                String::new()
+            });
             let (unix, ext) = (self.bridge, self.ext);
             let parsed = {
                 let mut more = || {
                     last_at = self.batch.last().map(|b| b.pos);
                     let l = self.batch_line()?;
-                    Some(self.percent_expand(&l))
+                    match self.expand_line(&l) {
+                        Ok(text) => Some(text),
+                        Err(rest) => {
+                            bad = Some((l, rest));
+                            None
+                        }
+                    }
                 };
                 Parser::new(&expanded, &mut more).unix_quotes(unix).extensions(ext).parse()
             };
+            if let Some((line, rest)) = bad {
+                errln(&bad_operator(&format!("{rest}\r\n")));
+                Self::syntax_error(&PErr::Syntax);
+                if self.echo && !self.quiet {
+                    out(&format!("\r\n{}{line}\r\n", self.prompt()));
+                }
+                self.errorlevel = 255;
+                self.unwind = Some(Unwind::Abort);
+                return 255;
+            }
             match parsed {
                 Ok(None) => continue,
                 Ok(Some(p)) => {
@@ -1675,8 +1828,25 @@ impl Shell {
         self.delayed = l.delayed;
     }
 
+    /// Batch files and labels that call themselves without end. Everything is stopped then, as cmd does:
+    /// carrying on at the level above would only run into the same wall again.
+    fn too_deep(&mut self) -> bool {
+        if stack_used() < CALL_STACK {
+            return false;
+        }
+        errln(&format!(
+            "******  B A T C H   R E C U R S I O N  exceeds STACK limits ******\r\nRecursion Count={}, Stack Usage=90 percent\r\n******       B A T C H   PROCESSING IS   A B O R T E D      ******",
+            self.batch.len()
+        ));
+        self.unwind = Some(Unwind::Abort);
+        true
+    }
+
     pub fn run_batch_file(&mut self, path: &str, name: &str, tail: &str) -> i32 {
         let called = std::mem::take(&mut self.calling);
+        if self.too_deep() {
+            return 255;
+        }
         let data = match io::read_file(path) {
             Ok(d) => d,
             Err(code) => {
@@ -1711,7 +1881,7 @@ impl Shell {
             lost: false,
         });
         self.fs_touched = false;
-        let outer_vars = std::mem::take(&mut self.for_vars);
+        let outer_base = std::mem::replace(&mut self.for_base, self.for_vars.len());
         let ret = match transfer {
             Some(label) if !self.goto(&label) => {
                 errln(&format!("The system cannot find the batch label specified - {}", label.trim_start_matches(':')));
@@ -1720,7 +1890,7 @@ impl Shell {
             }
             _ => self.batch_loop(),
         };
-        self.for_vars = outer_vars;
+        self.for_base = outer_base;
         self.end_batch();
         self.bridge = saved_bridge;
         if !was_in_batch {
@@ -1732,11 +1902,18 @@ impl Shell {
                 parent.chained = true;
             }
         }
-        ret
+        if called {
+            self.call_result(ret)
+        } else {
+            ret
+        }
     }
 
     /// `call :label args`
     pub fn call_label(&mut self, label: &str, tail: &str) -> i32 {
+        if self.too_deep() {
+            return 255;
+        }
         let Some(cur) = self.batch.last().filter(|b| !b.jump_failed) else {
             errln("Invalid attempt to call batch label outside of batch script.");
             self.errorlevel = 1;
@@ -1769,15 +1946,15 @@ impl Shell {
             self.errorlevel = 1;
             return 1;
         }
-        let outer_vars = std::mem::take(&mut self.for_vars);
+        let outer_base = std::mem::replace(&mut self.for_base, self.for_vars.len());
         let ret = self.batch_loop();
-        self.for_vars = outer_vars;
+        self.for_base = outer_base;
         let exit_caller = matches!(self.unwind, Some(Unwind::EndBatch));
         self.end_batch();
         if exit_caller {
             self.unwind = Some(Unwind::EndBatch);
         }
-        ret
+        self.call_result(ret)
     }
 
     // ---- commands typed or passed with /C ---------------------------------------------------------

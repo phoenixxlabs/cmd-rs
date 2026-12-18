@@ -6,7 +6,7 @@
 
 use super::awk::*;
 use super::regex::Regex;
-use super::{as_text, decode, eol_of, fail, interrupted, leading, operands, slurp, Arg, Out, Source};
+use super::{as_text, decode, eol_of, fail, interrupted, leading, operands, slurp, Out, Source};
 use crate::bridge::to_windows;
 use crate::io;
 use crate::shell::{console_cp, Shell};
@@ -165,30 +165,43 @@ fn looks_numeric(s: &str) -> bool {
 // ---- printf ------------------------------------------------------------------------------------------
 
 /// 1.500000e+03, as C writes it.
-fn fmt_e(x: f64, prec: usize, upper: bool) -> String {
-    let s = format!("{:.*e}", prec, x);
+/// More places than a number has digits: past them there are only zeros. (Rust's own formatting takes no
+/// precision above 65535, and gives up loudly.)
+const DIGITS: usize = 1100;
+/// The widest a field may be, and the most places: what the printf of C takes.
+const WIDEST: f64 = i32::MAX as f64;
+
+/// A number in three parts, to be read one after the other: digits, a count of zeros, and an exponent.
+/// The zeros are those a precision of a million asks for, which are written out only where they go.
+type Digits = (String, usize, String);
+
+fn fixed(x: f64, prec: usize) -> Digits {
+    (format!("{:.*}", prec.min(DIGITS), x), prec.saturating_sub(DIGITS), String::new())
+}
+
+fn fmt_e(x: f64, prec: usize, upper: bool) -> Digits {
+    let s = format!("{:.*e}", prec.min(DIGITS), x);
     let (mantissa, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
-    format!("{mantissa}{}{}{:02}", if upper { 'E' } else { 'e' }, if exp < 0 { '-' } else { '+' }, exp.abs())
+    let tail = format!("{}{}{:02}", if upper { 'E' } else { 'e' }, if exp < 0 { '-' } else { '+' }, exp.abs());
+    (mantissa.to_string(), prec.saturating_sub(DIGITS), tail)
 }
 
 /// %g: the shorter of the two forms, without the zeros that say nothing.
-fn fmt_g(x: f64, prec: usize, alt: bool, upper: bool) -> String {
+fn fmt_g(x: f64, prec: usize, alt: bool, upper: bool) -> Digits {
     let p = prec.max(1);
-    let exp: i32 = if x == 0.0 { 0 } else { format!("{:.*e}", p - 1, x).split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0) };
-    let strip = |s: String| -> String {
-        if alt || !s.contains('.') {
-            return s;
-        }
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    };
-    if exp < -4 || exp >= p as i32 {
-        let s = fmt_e(x, p - 1, upper);
-        let at = s.find(['e', 'E']).unwrap_or(s.len());
-        format!("{}{}", strip(s[..at].to_string()), &s[at..])
-    } else {
-        strip(format!("{:.*}", (p as i32 - 1 - exp).max(0) as usize, x))
+    let exp: i64 =
+        if x == 0.0 { 0 } else { format!("{:.*e}", p.min(DIGITS) - 1, x).split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0) };
+    let (digits, zeros, tail) =
+        if exp < -4 || exp >= p as i64 { fmt_e(x, p - 1, upper) } else { fixed(x, (p as i64 - 1 - exp).max(0) as usize) };
+    if alt || !digits.contains('.') {
+        return (digits, zeros, tail);
     }
+    (digits.trim_end_matches('0').trim_end_matches('.').to_string(), 0, tail)
+}
+
+fn whole((digits, zeros, tail): Digits) -> String {
+    digits + &"0".repeat(zeros) + &tail
 }
 
 /// A number as text: whole numbers as they are, the rest by the format (CONVFMT or OFMT).
@@ -204,9 +217,10 @@ fn num_str(n: f64, format: &str) -> String {
         return if n.abs() < 1e16 { format!("{}", n as i64) } else { format!("{n:.0}") };
     }
     if format == "%.6g" {
-        return fmt_g(n, 6, false, false);
+        return whole(fmt_g(n, 6, false, false));
     }
-    sprintf(format, &[Val::Num(n)], "%.6g")
+    // a format that cannot be used leaves the number as it would have been without one
+    sprintf(format, &[Val::Num(n)], "%.6g").unwrap_or_else(|_| whole(fmt_g(n, 6, false, false)))
 }
 
 fn val_num(v: &Val) -> f64 {
@@ -225,7 +239,15 @@ fn val_str(v: &Val, format: &str) -> Rc<str> {
     }
 }
 
-fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
+/// So many of one character on the end of a text, or why not: asked for a field of two thousand million,
+/// printf says no and the shell stays.
+fn pad(out: &mut String, c: char, n: usize) -> Result<(), String> {
+    out.try_reserve(n).map_err(|_| format!("printf: there is not the memory for a field of {n} characters"))?;
+    out.extend(std::iter::repeat_n(c, n));
+    Ok(())
+}
+
+fn sprintf(format: &str, args: &[Val], convfmt: &str) -> Result<String, String> {
     let f: Vec<char> = format.chars().collect();
     let mut out = String::new();
     let mut next = 0;
@@ -258,28 +280,36 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
             }
             i += 1;
         }
-        let number = |i: &mut usize, next: &mut usize| -> Option<i64> {
+        // a width or a precision: written out, or `*` for the next argument. As a float, so that no row
+        // of digits is too long to read
+        let number = |i: &mut usize, next: &mut usize| -> Option<f64> {
             if f.get(*i) == Some(&'*') {
                 *i += 1;
-                return Some(val_num(&arg(next)) as i64);
+                let n = val_num(&arg(next)).trunc();
+                return Some(if n.is_nan() { 0.0 } else { n });
             }
             let start = *i;
             while f.get(*i).is_some_and(char::is_ascii_digit) {
                 *i += 1;
             }
-            (*i > start).then(|| f[start..*i].iter().collect::<String>().parse().unwrap_or(0))
+            (*i > start).then(|| f[start..*i].iter().collect::<String>().parse().unwrap_or(f64::INFINITY))
         };
-        let mut width = number(&mut i, &mut next).unwrap_or(0);
-        if width < 0 {
+        let mut width = number(&mut i, &mut next).unwrap_or(0.0);
+        if width < 0.0 {
             left = true;
             width = -width;
         }
         let prec = if f.get(i) == Some(&'.') {
             i += 1;
-            Some(number(&mut i, &mut next).unwrap_or(0).max(0) as usize)
+            // one below nothing (`%.*f` with -1) is no precision at all
+            Some(number(&mut i, &mut next).unwrap_or(0.0)).filter(|p| *p >= 0.0)
         } else {
             None
         };
+        if let Some(n) = [Some(width), prec].into_iter().flatten().find(|n| *n > WIDEST) {
+            return Err(format!("printf: {n:e} is more than a width or a precision can be"));
+        }
+        let (width, prec) = (width as usize, prec.map(|p| p as usize));
         // h, l, L, q, j, z, t mean nothing here
         while f.get(i).is_some_and(|c| "hlLqjzt".contains(*c)) {
             i += 1;
@@ -289,23 +319,25 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
             break;
         };
         i += 1;
-        // the sign, what stands before the digits, the digits themselves, and whether zeros may pad
-        let (mut sign, mut body, mut numeric) = (String::new(), String::new(), true);
+        // the sign, zeros a precision puts before the digits, the digits themselves with the zeros and
+        // the exponent that may follow them, and whether zeros may pad
+        let (mut sign, mut lead, mut body, mut numeric) = (String::new(), 0, Digits::default(), true);
         match conv {
+            'd' | 'i' | 'o' | 'x' | 'X' | 'u' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G'
+                if !val_num(args.get(next).unwrap_or(&Val::Uninit)).is_finite() =>
+            {
+                // not a number at all: written as gawk writes it whatever the conversion, +inf or -nan
+                let s = num_str(val_num(&arg(&mut next)), convfmt);
+                body.0 = if conv.is_ascii_uppercase() { s.to_uppercase() } else { s };
+                numeric = false;
+            }
             'd' | 'i' => {
                 let x = val_num(&arg(&mut next));
-                if x.is_nan() || x.is_infinite() {
-                    body = num_str(x.abs(), convfmt);
-                    numeric = false;
-                } else {
-                    let t = x.trunc();
-                    body = if t.abs() < 9.2e18 { format!("{}", (t.abs()) as u64) } else { format!("{:.0}", t.abs()) };
-                    if let Some(p) = prec {
-                        while body.len() < p {
-                            body.insert(0, '0');
-                        }
-                        zero = false;
-                    }
+                let t = x.trunc();
+                body.0 = if t.abs() < 9.2e18 { format!("{}", (t.abs()) as u64) } else { format!("{:.0}", t.abs()) };
+                if let Some(p) = prec {
+                    lead = p.saturating_sub(body.0.len());
+                    zero = false;
                 }
                 sign = if x < 0.0 {
                     "-".into()
@@ -320,16 +352,14 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
             'o' | 'x' | 'X' | 'u' => {
                 let x = val_num(&arg(&mut next)).trunc();
                 let n = if x < 0.0 { x as i64 as u64 } else { x as u64 };
-                body = match conv {
+                body.0 = match conv {
                     'o' => format!("{n:o}"),
                     'x' => format!("{n:x}"),
                     'X' => format!("{n:X}"),
                     _ => n.to_string(),
                 };
                 if let Some(p) = prec {
-                    while body.len() < p {
-                        body.insert(0, '0');
-                    }
+                    lead = p.saturating_sub(body.0.len());
                     zero = false;
                 }
                 if alt && n != 0 {
@@ -344,21 +374,16 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
             'e' | 'E' | 'f' | 'F' | 'g' | 'G' => {
                 let x = val_num(&arg(&mut next));
                 let a = x.abs();
-                if x.is_nan() || x.is_infinite() {
-                    body = if x.is_nan() { "nan".into() } else { "inf".into() };
-                    numeric = false;
-                } else {
-                    let p = prec.unwrap_or(6);
-                    body = match conv {
-                        'e' | 'E' => fmt_e(a, p, conv == 'E'),
-                        'f' | 'F' => format!("{:.*}", p, a),
-                        _ => fmt_g(a, p, alt, conv == 'G'),
-                    };
-                    if alt && p == 0 && conv != 'g' && conv != 'G' && !body.contains('.') {
-                        body.push('.');
-                    }
+                let p = prec.unwrap_or(6);
+                body = match conv {
+                    'e' | 'E' => fmt_e(a, p, conv == 'E'),
+                    'f' | 'F' => fixed(a, p),
+                    _ => fmt_g(a, p, alt, conv == 'G'),
+                };
+                if alt && p == 0 && conv != 'g' && conv != 'G' && !body.0.contains('.') {
+                    body.0.push('.');
                 }
-                sign = if x.is_sign_negative() && !x.is_nan() {
+                sign = if x.is_sign_negative() {
                     "-".into()
                 } else if plus {
                     "+".into()
@@ -371,14 +396,15 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
             'c' => {
                 numeric = false;
                 match arg(&mut next) {
-                    Val::Num(n) => body.push(char::from_u32(n as u32).unwrap_or('?')),
+                    Val::Num(n) => body.0.push(char::from_u32(n as u32).unwrap_or('?')),
                     v => {
                         let s = val_str(&v, convfmt);
                         // text from outside that is a number is a character code, as a number is
                         if matches!(v, Val::Input(_)) && looks_numeric(&s) {
-                            body.push(char::from_u32(str_num(&s) as u32).unwrap_or('?'));
+                            body.0.push(char::from_u32(str_num(&s) as u32).unwrap_or('?'));
                         } else {
-                            body.extend(s.chars().next());
+                            // of no text at all, the character that ends one
+                            body.0.push(s.chars().next().unwrap_or('\0'));
                         }
                     }
                 }
@@ -387,9 +413,13 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
                 numeric = false;
                 let s = val_str(&arg(&mut next), convfmt);
                 match prec {
-                    Some(p) => body.extend(s.chars().take(p)),
-                    None => body.push_str(&s),
+                    Some(p) => body.0.extend(s.chars().take(p)),
+                    None => body.0.push_str(&s),
                 }
+            }
+            '%' => {
+                out.push('%');
+                continue;
             }
             other => {
                 // not a conversion: as it was written
@@ -398,26 +428,25 @@ fn sprintf(format: &str, args: &[Val], convfmt: &str) -> String {
                 continue;
             }
         }
-        let width = width as usize;
-        let len = sign.chars().count() + body.chars().count();
-        if len >= width {
-            out.push_str(&sign);
-            out.push_str(&body);
-        } else if left {
-            out.push_str(&sign);
-            out.push_str(&body);
-            out.extend(std::iter::repeat_n(' ', width - len));
-        } else if zero && numeric {
-            out.push_str(&sign);
-            out.extend(std::iter::repeat_n('0', width - len));
-            out.push_str(&body);
-        } else {
-            out.extend(std::iter::repeat_n(' ', width - len));
-            out.push_str(&sign);
-            out.push_str(&body);
+        let (digits, zeros, tail) = body;
+        let len = sign.chars().count() + digits.chars().count() + tail.len();
+        let gap = width.saturating_sub(len).saturating_sub(lead).saturating_sub(zeros);
+        if !left && !(zero && numeric) {
+            pad(&mut out, ' ', gap)?;
+        }
+        out.push_str(&sign);
+        if !left && zero && numeric {
+            pad(&mut out, '0', gap)?;
+        }
+        pad(&mut out, '0', lead)?;
+        out.push_str(&digits);
+        pad(&mut out, '0', zeros)?;
+        out.push_str(&tail);
+        if left {
+            pad(&mut out, ' ', gap)?;
         }
     }
-    out
+    Ok(out)
 }
 
 // ---- where output goes ---------------------------------------------------------------------------------
@@ -466,7 +495,10 @@ struct Awk<'s, 'p> {
     seed: f64,
     rng: u64,
     temps: u32,
-    stack_base: usize,
+    /// the lowest the machine's stack may come: see `stack_floor`
+    floor: usize,
+    /// the function being run, for the complaint when it has called itself too often
+    inside: Option<usize>,
 }
 
 fn mix(seed: u64) -> u64 {
@@ -646,7 +678,7 @@ impl<'s, 'p> Awk<'s, 'p> {
             into.push(s[at..].into());
             return;
         }
-        let paragraphs = &*self.global_str(RS) == "";
+        let paragraphs = self.global_str(RS).is_empty();
         if fs == " " {
             into.extend(s.split([' ', '\t', '\n']).filter(|p| !p.is_empty()).map(Rc::from));
         } else if fs.is_empty() {
@@ -694,16 +726,28 @@ impl<'s, 'p> Awk<'s, 'p> {
         self.globals[NF] = Cell::Val(Val::Num(self.fields.len() as f64));
     }
 
-    fn set_field(&mut self, n: usize, text: Rc<str>) {
+    /// Make the record `n` fields long. `NF = 1e12` and `$1e12 = 1` are slips of the hand, and are told so.
+    fn resize(&mut self, n: usize) -> R<()> {
+        self.solid();
+        if self.fields.try_reserve(n.saturating_sub(self.fields.len())).is_err() {
+            return err(format!("there is not the memory for a record of {n} fields"));
+        }
+        self.fields.resize(n, "".into());
+        Ok(())
+    }
+
+    fn set_field(&mut self, n: usize, text: Rc<str>) -> R<()> {
         if n == 0 {
-            return self.set_record(text);
+            self.set_record(text);
+            return Ok(());
         }
         self.solid();
-        while self.fields.len() < n {
-            self.fields.push("".into());
+        if self.fields.len() < n {
+            self.resize(n)?;
         }
         self.fields[n - 1] = text;
         self.rebuild();
+        Ok(())
     }
 
     fn get_var(&mut self, v: Var) -> R<Val> {
@@ -731,9 +775,7 @@ impl<'s, 'p> Awk<'s, 'p> {
 
     fn set_var(&mut self, v: Var, value: Val) -> R<()> {
         if v == Var::Global(NF) {
-            self.solid();
-            let n = val_num(&value).max(0.0) as usize;
-            self.fields.resize(n, "".into());
+            self.resize(val_num(&value).max(0.0) as usize)?;
             self.rebuild();
             return Ok(());
         }
@@ -819,8 +861,7 @@ impl<'s, 'p> Awk<'s, 'p> {
             Place::Var(v) => self.set_var(*v, value),
             Place::Field(n) => {
                 let text = self.to_str(&value);
-                self.set_field(*n, text);
-                Ok(())
+                self.set_field(*n, text)
             }
             Place::Elem(a, key) => {
                 *a.borrow_mut().entry(key) = value;
@@ -833,7 +874,7 @@ impl<'s, 'p> Awk<'s, 'p> {
         if let Some(re) = self.regexes.get(text) {
             return Ok(re.clone());
         }
-        let re = Rc::new(Regex::new(text, true, false).map_err(|e| Flow::Error(format!("/{text}/: {e}")))?);
+        let re = Rc::new(ere(text).or_else(err)?);
         if self.regexes.len() > 500 {
             self.regexes.clear();
         }
@@ -861,7 +902,18 @@ impl<'s, 'p> Awk<'s, 'p> {
         Ok(self.to_str(&v))
     }
 
+    /// Each call and each bracket uses the machine's own stack: the complaint made well before it runs out.
+    fn deep<T>(&self) -> R<T> {
+        match self.inside {
+            Some(f) => err(format!("the function {} calls itself too deeply", self.prog.functions[f].name)),
+            None => err(TOO_DEEP),
+        }
+    }
+
     fn eval(&mut self, e: &'p Expr) -> R<Val> {
+        if too_deep(self.floor) {
+            return self.deep();
+        }
         let flag = |b: bool| Val::Num(if b { 1.0 } else { 0.0 });
         Ok(match e {
             Expr::Num(n) => Val::Num(*n),
@@ -939,7 +991,11 @@ impl<'s, 'p> Awk<'s, 'p> {
             Expr::Concat(a, b) => {
                 let a = self.str(a)?;
                 let b = self.str(b)?;
-                let mut s = String::with_capacity(a.len() + b.len());
+                // `x = x x` in a loop doubles a text until no machine holds it: that ends the program, not the shell
+                let mut s = String::new();
+                if s.try_reserve_exact(a.len() + b.len()).is_err() {
+                    return err(format!("there is not the memory for a text of {} bytes", a.len() as u64 + b.len() as u64));
+                }
                 s.push_str(&a);
                 s.push_str(&b);
                 Val::Str(s.into())
@@ -969,11 +1025,7 @@ impl<'s, 'p> Awk<'s, 'p> {
         if args.len() > func.params {
             return err(format!("the function {} is given {} arguments and takes {}", func.name, args.len(), func.params));
         }
-        // each call uses the machine's own stack: stop well before it runs out
-        let here = 0u8;
-        if self.stack_base.saturating_sub(&here as *const u8 as usize) > 600 * 1024 {
-            return err(format!("the function {} calls itself too deeply", func.name));
-        }
+
         let mut frame = Vec::with_capacity(func.params);
         for k in 0..func.params {
             let cell = match args.get(k) {
@@ -994,7 +1046,9 @@ impl<'s, 'p> Awk<'s, 'p> {
             frame.push(cell);
         }
         self.frames.push(frame);
+        let outer = self.inside.replace(f);
         let r = self.block(&func.body);
+        self.inside = outer;
         self.frames.pop();
         match r {
             Ok(()) | Err(Flow::Break | Flow::Continue) => Ok(Val::Uninit),
@@ -1091,6 +1145,48 @@ impl<'s, 'p> Awk<'s, 'p> {
                 }
                 Val::Num(parts.len() as f64)
             }
+            "asort" | "asorti" => {
+                // gawk's third argument, the order to sort in, is not known here: refused, not passed over
+                want(1, 2)?;
+                let (Expr::Var(from), None | Some(Expr::Var(_))) = (&args[0], args.get(1)) else {
+                    return err(format!("{name} wants the name of an array"));
+                };
+                let source = self.array(*from)?;
+                let mut items: Vec<Val> = {
+                    let map = source.borrow();
+                    let keys = map.keys();
+                    if name == "asorti" {
+                        keys.into_iter().map(Val::Str).collect()
+                    } else {
+                        keys.iter().filter_map(|k| map.get(k).cloned()).collect()
+                    }
+                };
+                // numbers first, by their size, and then texts, by their characters: what gawk does unasked.
+                // A field that was not there is an empty text
+                let number = |v: &Val| match v {
+                    Val::Num(_) => true,
+                    Val::Input(s) => looks_numeric(s),
+                    Val::Uninit | Val::Str(_) => false,
+                };
+                let convfmt = self.global_str(CONVFMT);
+                items.sort_by(|a, b| match (number(a), number(b)) {
+                    (true, true) => val_num(a).partial_cmp(&val_num(b)).unwrap_or(Ordering::Equal),
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    (false, false) => val_str(a, &convfmt).as_bytes().cmp(val_str(b, &convfmt).as_bytes()),
+                });
+                let into = match args.get(1) {
+                    Some(Expr::Var(v)) => self.array(*v)?,
+                    _ => source,
+                };
+                let mut map = into.borrow_mut();
+                map.clear();
+                let n = items.len();
+                for (k, v) in items.into_iter().enumerate() {
+                    *map.entry(&(k + 1).to_string()) = v;
+                }
+                Val::Num(n as f64)
+            }
             "sub" | "gsub" => {
                 want(2, 3)?;
                 let re = self.regex_of(&args[0])?;
@@ -1140,7 +1236,7 @@ impl<'s, 'p> Awk<'s, 'p> {
                     vals.push(self.eval(a)?);
                 }
                 let format = self.to_str(&vals[0]);
-                text(sprintf(&format, &vals[1..], &self.global_str(CONVFMT)))
+                text(sprintf(&format, &vals[1..], &self.global_str(CONVFMT)).or_else(err)?)
             }
             "tolower" | "toupper" => {
                 want(1, 1)?;
@@ -1349,6 +1445,12 @@ impl<'s, 'p> Awk<'s, 'p> {
             if &*rs == "\n" {
                 let src = self.src.as_mut().unwrap();
                 let Some(line) = src.line() else {
+                    // a file that could not be read to its end: said, and the run has failed
+                    if let Some(e) = src.error() {
+                        self.out.flush();
+                        io::errln(&format!("awk: {e}"));
+                        self.status = 2;
+                    }
                     self.src = None;
                     continue;
                 };
@@ -1357,7 +1459,7 @@ impl<'s, 'p> Awk<'s, 'p> {
                 self.eol = end;
                 return Ok(Some(self.text_of(&body).into()));
             }
-            let data = self.src.take().unwrap().rest();
+            let data = self.src.take().unwrap().rest().or_else(err)?;
             self.eol = eol_of(&data);
             let text = self.text_of(&data).replace("\r\n", "\n");
             self.cut_records(&text, &rs)?;
@@ -1405,7 +1507,10 @@ impl<'s, 'p> Awk<'s, 'p> {
             Get::File(e) | Get::Cmd(e) => {
                 let name = self.str(e)?;
                 let Some(k) = self.reader(&name, matches!(from, Get::Cmd(_))) else { return Ok(Val::Num(-1.0)) };
-                let Some(line) = self.readers[k].1.source.line() else { return Ok(Val::Num(0.0)) };
+                let Some(line) = self.readers[k].1.source.line() else {
+                    // -1 for a file that could not be read on, 0 for its end
+                    return Ok(Val::Num(if self.readers[k].1.source.error().is_some() { -1.0 } else { 0.0 }));
+                };
                 let body = line.body.to_vec();
                 if matches!(from, Get::Cmd(_)) {
                     self.bump(NR);
@@ -1565,6 +1670,9 @@ impl<'s, 'p> Awk<'s, 'p> {
     }
 
     fn exec(&mut self, s: &'p Stmt) -> R<()> {
+        if too_deep(self.floor) {
+            return self.deep();
+        }
         match s {
             Stmt::Expr(e) => {
                 self.eval(e)?;
@@ -1592,7 +1700,7 @@ impl<'s, 'p> Awk<'s, 'p> {
                     vals.push(self.eval(item)?);
                 }
                 let format = self.to_str(&vals[0]);
-                let text = sprintf(&format, &vals[1..], &self.global_str(CONVFMT));
+                let text = sprintf(&format, &vals[1..], &self.global_str(CONVFMT)).or_else(err)?;
                 self.write(to, &text)?;
             }
             Stmt::If(cond, yes, no) => {
@@ -1946,10 +2054,16 @@ fn gensub(re: &Regex, s: &str, with: &str, which: usize) -> String {
 }
 
 pub fn awk(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let (o, mut rest) = match leading(cmd, tail, &["F", "v", "f", "field-separator", "assign", "file"]) {
+    let valued = ["F", "v", "f", "i", "field-separator", "assign", "file", "include"];
+    let (o, mut rest) = match leading(cmd, tail, &valued, Some("")) {
         Ok(v) => v,
         Err(code) => return code,
     };
+    // gawk's -i loads a library, and `-i inplace` rewrites the files: neither is done here, and taking the
+    // word for a program would be worse than saying so
+    if let Some(what) = o.val(&["i", "include"]) {
+        return fail(cmd, &format!("-i {what} is not supported: write to another file and move it over the first")) + 1;
+    }
     let mut source = String::new();
     for file in o.vals(&["f", "file"]) {
         match slurp(&to_windows(file)) {
@@ -1970,7 +2084,6 @@ pub fn awk(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         Ok(p) => p,
         Err(e) => return fail(cmd, &e),
     };
-    let marker = 0u8;
     let mut globals: Vec<Cell> = prog.globals.iter().map(|_| Cell::Val(Val::Uninit)).collect();
     let text = |s: &str| Cell::Val(Val::Str(s.into()));
     globals[NR] = Cell::Val(Val::Num(0.0));
@@ -1996,11 +2109,7 @@ pub fn awk(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     *argv.entry("0") = Val::Str("awk".into());
     let mut argc = 1;
     for a in rest {
-        let words = if assignment(&a.text).is_some() || a.text == "-" {
-            vec![a.text.clone()]
-        } else {
-            operands(&[Arg { text: a.text.clone(), quoted: a.quoted }])
-        };
+        let words = if assignment(&a.text).is_some() || a.text == "-" { vec![a.text.clone()] } else { operands(std::slice::from_ref(&a)) };
         for word in words {
             *argv.entry(&argc.to_string()) = Val::Input(word.into());
             argc += 1;
@@ -2037,11 +2146,12 @@ pub fn awk(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         seed: 0.0,
         rng: mix(0),
         temps: 0,
-        stack_base: &marker as *const u8 as usize,
+        floor: stack_floor(),
+        inside: None,
     };
     for spec in o.vals(&["v", "assign"]) {
         let Some((name, value)) = assignment(spec) else {
-            return fail(cmd, &format!("-v wants name=value, not '{spec}'")) + 1;
+            return fail(cmd, &format!("-v wants name=value, not '{spec}'"));
         };
         if let Some(slot) = prog.globals.iter().position(|g| g == name) {
             if awk.set_var(Var::Global(slot), Val::Input(escaped(value).into())).is_err() {
@@ -2089,21 +2199,61 @@ mod tests {
     fn formats() {
         let n = |x: f64| Val::Num(x);
         let s = |x: &str| Val::Str(x.into());
-        assert_eq!(sprintf("%5d|%-5d|%05d|%+d", &[n(42.0), n(42.0), n(42.0), n(42.0)], "%.6g"), "   42|42   |00042|+42");
-        assert_eq!(sprintf("%x %X %o %#x %c%c", &[n(255.0), n(255.0), n(8.0), n(255.0), n(65.0), s("hello")], "%.6g"), "ff FF 10 0xff Ah");
+        let f = |format: &str, args: &[Val]| sprintf(format, args, "%.6g").unwrap();
+        assert_eq!(f("%5d|%-5d|%05d|%+d", &[n(42.0), n(42.0), n(42.0), n(42.0)]), "   42|42   |00042|+42");
+        assert_eq!(f("%x %X %o %#x %c%c", &[n(255.0), n(255.0), n(8.0), n(255.0), n(65.0), s("hello")]), "ff FF 10 0xff Ah");
         assert_eq!(
-            sprintf("%.2f %8.3f %e %g %g %g", &[n(std::f64::consts::PI), n(2.5), n(1500.0), n(0.0001), n(1e-5), n(1234567.0)], "%.6g"),
+            f("%.2f %8.3f %e %g %g %g", &[n(std::f64::consts::PI), n(2.5), n(1500.0), n(0.0001), n(1e-5), n(1234567.0)]),
             "3.14    2.500 1.500000e+03 0.0001 1e-05 1.23457e+06"
         );
-        assert_eq!(sprintf("[%5s][%-5s][%.2s] 100%% %d", &[s("ab"), s("ab"), s("abcdef"), s("7x")], "%.6g"), "[   ab][ab   ][ab] 100% 7");
-        assert_eq!(sprintf("%*d|%-*d|%.*f", &[n(4.0), n(7.0), n(4.0), n(7.0), n(1.0), n(2.55)], "%.6g"), "   7|7   |2.5");
-        assert_eq!(sprintf("%d %s", &[], "%.6g"), "0 ");
-        assert_eq!(sprintf("%05.1f %-8.3e|", &[n(-2.25), n(12345.678)], "%.6g"), "-02.2 1.235e+04|");
+        assert_eq!(f("[%5s][%-5s][%.2s] 100%% %d", &[s("ab"), s("ab"), s("abcdef"), s("7x")]), "[   ab][ab   ][ab] 100% 7");
+        assert_eq!(f("%*d|%-*d|%.*f", &[n(4.0), n(7.0), n(4.0), n(7.0), n(1.0), n(2.55)]), "   7|7   |2.5");
+        assert_eq!(f("%d %s", &[]), "0 ");
+        assert_eq!(f("%05.1f %-8.3e|", &[n(-2.25), n(12345.678)]), "-02.2 1.235e+04|");
+        assert_eq!(
+            f("%.3d|%5.3d|%-5.3d|%05.3d|%.3x|%#.5x", &[n(7.0), n(7.0), n(7.0), n(7.0), n(10.0), n(255.0)]),
+            "007|  007|007  |  007|00a|0x000ff"
+        );
+        // what gawk does at the edges: no precision for one below nothing, the sign of what is no number
+        assert_eq!(f("%.*f|%*.*s|%5%|%c|", &[n(-1.0), n(2.5), n(3.0), n(-1.0), s("abcdef"), s("")]), "2.500000|abcdef|%|\0|");
+        assert_eq!(
+            f(
+                "%d|%5.1f|%X|%+e|%05g|%-6i|",
+                &[n(f64::INFINITY), n(f64::NEG_INFINITY), n(f64::INFINITY), n(f64::INFINITY), n(f64::INFINITY), n(f64::NEG_INFINITY)]
+            ),
+            "+inf| -inf|+INF|+inf| +inf|-inf  |"
+        );
+    }
+
+    /// Widths and precisions that Rust's own formatting gives up on (the panic closed the shell), and those
+    /// that no memory holds.
+    #[test]
+    fn long_formats() {
+        let n = |x: f64| Val::Num(x);
+        let f = |format: &str, args: &[Val]| sprintf(format, args, "%.6g");
+        let long = f("%.70000f|%.70000e|%.70000g|%#.70000g|%70000d|%-70000d|%070000d|%.70000d|%.70000x", &vec![n(1.0); 9]).unwrap();
+        let parts: Vec<&str> = long.split('|').collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [70002, 70006, 1, 70001, 70000, 70000, 70000, 70000, 70000]);
+        assert!(parts[0].starts_with("1.000") && parts[1].ends_with("000e+00") && parts[3].ends_with("000") && parts[4].ends_with("  1"));
+        assert!(parts[5].starts_with("1  ") && parts[6].ends_with("0001") && parts[7].ends_with("0001"));
+        // every digit a number has, and then zeros
+        let tenth = f("%.1200f", &[n(0.1)]).unwrap();
+        assert!(tenth.starts_with("0.1000000000000000055511151231257827021181583404541015625000") && tenth.len() == 1202);
+        assert_eq!(f("%.1200e", &[n(0.5)]).unwrap().len(), 1206);
+        assert_eq!(num_str(0.1, "%.70000g"), "0.1000000000000000055511151231257827021181583404541015625");
+        for format in ["%99999999999d", "%.99999999999d", "%.99999999999f", "%99999999999999999999999s", "%*d", "%-*d", "%.*e"] {
+            assert!(f(format, &[n(9.3e18), n(1.0)]).is_err(), "{format}");
+        }
+        assert!(f("%*d", &[n(-9.3e18), n(1.0)]).is_err());
+        assert!(f("%*d", &[n(f64::INFINITY), n(1.0)]).is_err());
+        assert_eq!(f("%*d|", &[n(f64::NAN), n(1.0)]).unwrap(), "1|");
+        // a format that cannot be used leaves a number as it would be without one
+        assert_eq!(num_str(0.5, "%99999999999d"), "0.5");
     }
 
     #[test]
     fn replacing() {
-        let re = |p: &str| Regex::new(p, true, false).unwrap();
+        let re = |p: &str| ere(p).unwrap();
         assert_eq!(replace(&re("x*"), "abc", "-", true), ("-a-b-c-".to_string(), 4));
         assert_eq!(replace(&re("a*"), "baaac", "x", true), ("xbxcx".to_string(), 3));
         assert_eq!(replace(&re("o"), "foo boo", "[&]", false), ("f[o]o boo".to_string(), 1));

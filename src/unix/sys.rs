@@ -157,7 +157,8 @@ impl Tokens {
             return None;
         }
         unsafe {
-            let (open, get): (Open, Get) = (std::mem::transmute(self.open), std::mem::transmute(self.get));
+            let open = std::mem::transmute::<*const c_void, Open>(self.open);
+            let get = std::mem::transmute::<*const c_void, Get>(self.get);
             let mut token = 0;
             // TOKEN_QUERY
             if open(process, 8, &mut token) == 0 {
@@ -331,7 +332,10 @@ impl Watch {
 /// top: the processes that are using the machine, most first, looked at again every few seconds.
 /// q or Ctrl+C leaves, M sorts by memory, P by processor, the space bar looks again at once.
 pub fn top(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["d", "n", "o", "delay", "iterations"], Numbers::Flags);
+    let o = options!(cmd, tail, &["d", "n", "o", "delay", "iterations"], Numbers::Flags, "b batch");
+    if let Some(extra) = o.args.first() {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
     let delay = match o.val(&["d", "delay"]) {
         None => 3.0,
         Some(v) => match v.parse::<f64>() {
@@ -340,8 +344,8 @@ pub fn top(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         },
     };
     let turns = match o.num(&["n", "iterations"]) {
+        Ok(Some(0)) | Err(_) => return fail(cmd, &format!("bad iterations argument '{}'", o.val(&["n", "iterations"]).unwrap_or(""))),
         Ok(n) => n,
-        Err(e) => return fail(cmd, &e),
     };
     let by_memory =
         o.val(&["o"]).is_some_and(|k| matches!(k.trim_start_matches(['+', '-']).to_ascii_uppercase().as_str(), "%MEM" | "RES" | "MEM"));
@@ -413,7 +417,7 @@ pub fn top(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             }
         }
         done += 1;
-        if turns.is_some_and(|n| done >= n.max(1)) {
+        if turns.is_some_and(|n| done >= n) {
             break;
         }
         // wait for the next look, or for a key
@@ -457,7 +461,11 @@ pub fn top(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 /// reboot, poweroff, halt: asked for by name, done by SHUTDOWN, and only after a yes at the keyboard
 /// (or with --yes). Everything open on the machine goes with it, so it is never done on a guess.
 pub fn power(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &[], Numbers::Flags, "y yes f force");
+    // a word that is not understood may have been meant to hold it back
+    if let Some(extra) = o.args.first() {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
     let restart = cmd.eq_ignore_ascii_case("reboot");
     if !o.any(&["y", "yes", "f", "force"]) {
         if !io::is_console(io::stdin()) {
@@ -662,18 +670,42 @@ fn no_process(code: u32) -> String {
     }
 }
 
-/// The number of a signal as it is written: 9, KILL, SIGKILL.
+/// The signals that mean something here. (On Unix the others stop a process, wake it or are its own
+/// affair; taking them for a wish to end it would be wrong.)
+const SIGNALS: [(u32, &str); 6] = [(0, "EXIT"), (1, "HUP"), (2, "INT"), (3, "QUIT"), (9, "KILL"), (15, "TERM")];
+
+/// The number of a signal as it is written: 9, KILL, SIGKILL, kill.
 fn signal_of(text: &str) -> Option<u32> {
     let t = text.to_ascii_uppercase();
     let t = t.strip_prefix("SIG").unwrap_or(&t);
-    Some(match t {
-        "HUP" => 1,
-        "INT" => 2,
-        "QUIT" => 3,
-        "KILL" => 9,
-        "TERM" => 15,
-        _ => t.parse().ok().filter(|n| *n < 65)?,
-    })
+    let number = t.parse::<u32>().ok();
+    SIGNALS.iter().find(|(n, name)| number == Some(*n) || *name == t).map(|s| s.0)
+}
+
+fn bad_signal(cmd: &str, text: &str) -> i32 {
+    fail(cmd, &format!("{text}: invalid signal specification (0, HUP, INT, QUIT, KILL and TERM are what there is here)"))
+}
+
+/// `kill -l`: all of them, or what each of the names or numbers given is.
+fn list_signals(cmd: &str, which: &[String]) -> i32 {
+    let mut out = Out::new();
+    if which.is_empty() {
+        let all: Vec<String> = SIGNALS[1..].iter().map(|(n, name)| format!("{n:>2}) SIG{name}")).collect();
+        out.line(&all.join("\t"));
+        return 0;
+    }
+    let mut r = 0;
+    for w in which {
+        match signal_of(w) {
+            Some(n) if w.bytes().all(|b| b.is_ascii_digit()) => out.line(SIGNALS.iter().find(|s| s.0 == n).map_or("", |s| s.1)),
+            Some(n) => out.line(&n.to_string()),
+            None => {
+                out.flush();
+                r = bad_signal(cmd, w);
+            }
+        }
+    }
+    r
 }
 
 /// Ask a process to close, the way the X of its window does: it may save, ask, or refuse.
@@ -700,9 +732,9 @@ fn ask_to_close(pid: u32) -> bool {
         1
     }
     let (list, owner, post) = (
-        lazy_fn("user32.dll", b"EnumWindows "),
-        lazy_fn("user32.dll", b"GetWindowThreadProcessId "),
-        lazy_fn("user32.dll", b"PostMessageW "),
+        lazy_fn("user32.dll", b"EnumWindows\0"),
+        lazy_fn("user32.dll", b"GetWindowThreadProcessId\0"),
+        lazy_fn("user32.dll", b"PostMessageW\0"),
     );
     if list.is_null() || owner.is_null() || post.is_null() {
         return false;
@@ -722,7 +754,7 @@ fn ask_to_close(pid: u32) -> bool {
 /// Send a signal as far as Windows has one. KILL ends the process there and then. The others (TERM,
 /// HUP, INT, QUIT) ask a program with a window to close, as its X would; a program with no window
 /// cannot be asked, and is ended.
-fn signal(pid: u32, number: u32) -> Result<(), String> {
+pub fn signal(pid: u32, number: u32) -> Result<(), String> {
     if number == 0 {
         return is_alive(pid);
     }
@@ -773,33 +805,47 @@ fn is_alive(pid: u32) -> Result<(), String> {
 }
 
 pub fn kill(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let args = split(tail);
+    let args: Vec<String> = split(tail).into_iter().map(|a| a.text).collect();
     let mut number = 15;
     let mut pids: Vec<u32> = Vec::new();
     let mut r = 0;
-    let mut it = args.iter().map(|a| a.text.as_str());
-    while let Some(t) = it.next() {
-        match t {
-            "-l" | "-L" | "--list" => {
-                Out::new().line(" 1) SIGHUP	 2) SIGINT	 3) SIGQUIT	 9) SIGKILL	15) SIGTERM");
-                return 0;
-            }
-            "-s" | "-n" | "--signal" => match it.next() {
-                Some(name) => match signal_of(name) {
-                    Some(n) => number = n,
-                    None => return fail(cmd, &format!("{name}: invalid signal specification")),
-                },
-                None => return fail(cmd, &format!("option '{t}' requires an argument")),
-            },
-            "--" => {}
-            _ if t.starts_with('-') && pids.is_empty() => match signal_of(&t[1..]) {
-                Some(n) => number = n,
-                None => return fail(cmd, &format!("{}: invalid signal specification", &t[1..])),
-            },
-            _ => match t.parse() {
+    let mut options = true;
+    let mut i = 0;
+    while i < args.len() {
+        let t = args[i].as_str();
+        i += 1;
+        if !options || !t.starts_with('-') {
+            match t.parse() {
                 Ok(pid) => pids.push(pid),
                 Err(_) => r = fail(cmd, &format!("{t}: arguments must be process IDs")),
+            }
+            continue;
+        }
+        let name = match t {
+            "--" => {
+                options = false;
+                continue;
+            }
+            "-l" | "-L" | "--list" | "--table" => return list_signals(cmd, &args[i..]),
+            "-s" | "-n" | "--signal" => {
+                i += 1;
+                match args.get(i - 1) {
+                    Some(name) => name.as_str(),
+                    None => return fail(cmd, &format!("option '{t}' requires an argument")),
+                }
+            }
+            _ => match t.strip_prefix("--") {
+                Some(long) => match long.strip_prefix("signal=") {
+                    Some(name) => name,
+                    None => return fail(cmd, &format!("unrecognized option '{t}'")),
+                },
+                // -9, -KILL, -sKILL
+                None => t[1..].strip_prefix(['s', 'n']).filter(|n| signal_of(&t[1..]).is_none() && !n.is_empty()).unwrap_or(&t[1..]),
             },
+        };
+        match signal_of(name) {
+            Some(n) => number = n,
+            None => return bad_signal(cmd, name),
         }
     }
     if pids.is_empty() && r == 0 {
@@ -856,18 +902,45 @@ fn newest_or_oldest(mut found: Vec<Proc>, o: &Opts) -> Vec<Proc> {
     found
 }
 
+/// The processes `-P` names as parents: only their children are meant.
+fn parents(cmd: &str, o: &Opts) -> Result<Option<Vec<u32>>, i32> {
+    match o.val(&["P", "parent"]) {
+        None => Ok(None),
+        Some(text) => {
+            let mut list = Vec::new();
+            pid_list(cmd, text, &mut list).map_err(|_| 2)?;
+            Ok(Some(list))
+        }
+    }
+}
+
 pub fn pgrep(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["d", "delimiter", "P", "parent"], Numbers::Flags);
-    let [pattern] = o.args.as_slice() else {
-        terminal::diagnostic("pgrep", "usage: pgrep [-l] [-a] [-x] [-f] [-c] [-n] [-o] pattern");
-        return 2;
+    // names are matched without regard to capitals in any case, so -i changes nothing
+    let o = options!(
+        cmd,
+        tail,
+        &["d", "delimiter", "P", "parent"],
+        Numbers::Flags,
+        "l list-name a list-full x exact f full c count n newest o oldest i ignore-case"
+    );
+    let parents = match parents(cmd, &o) {
+        Ok(p) => p,
+        Err(code) => return code,
     };
-    let mut found = match pick(&pattern.text, o.any(&["x", "exact"]), o.any(&["f", "full"]), false) {
+    let pattern = match o.args.as_slice() {
+        [one] => one.text.as_str(),
+        [] if parents.is_some() => "",
+        _ => {
+            terminal::diagnostic("pgrep", "usage: pgrep [-l] [-a] [-x] [-f] [-c] [-n] [-o] [-P parent] pattern");
+            return 2;
+        }
+    };
+    let mut found = match pick(pattern, o.any(&["x", "exact"]), o.any(&["f", "full"]), false) {
         Ok(v) => v,
         Err(e) => return fail(cmd, &e).max(2),
     };
-    if let Some(parent) = o.val(&["P", "parent"]).and_then(|p| p.parse::<u32>().ok()) {
-        found.retain(|p| p.parent == parent);
+    if let Some(parents) = parents {
+        found.retain(|p| parents.contains(&p.parent));
     }
     let found = newest_or_oldest(found, &o);
     let mut out = Out::new();
@@ -896,54 +969,89 @@ pub fn pgrep(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 }
 
 pub fn killall(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["s", "signal", "P", "parent"], Numbers::Flags);
-    if o.args.is_empty() {
-        terminal::diagnostic(
-            cmd,
-            &format!("usage: {cmd} {}", if cmd == "pkill" { "[-x] [-f] [-n] [-o] pattern" } else { "[-v] [-q] name..." }),
-        );
+    let by_pattern = cmd == "pkill";
+    // the signal may be written as an option of its own: -9, -KILL, -SIGTERM, -0
+    let mut args = split(tail);
+    let mut number = 15;
+    let own = |a: &Arg| a.text.strip_prefix('-').filter(|s| s.len() > 1 || s.starts_with(|c: char| c.is_ascii_digit())).and_then(signal_of);
+    if let Some(k) = args.iter().take_while(|a| a.text != "--").position(|a| own(a).is_some()) {
+        number = own(&args.remove(k)).unwrap_or(number);
+    }
+    // capitals do not matter in a name here, and a name is never too long to be told from another
+    let known = if by_pattern {
+        "x exact f full n newest o oldest e echo c count i ignore-case"
+    } else {
+        "v verbose q quiet i interactive r regexp l list e exact I ignore-case"
+    };
+    let valued: &[&str] = if by_pattern { &["s", "signal", "P", "parent"] } else { &["s", "signal"] };
+    let o = match getopt(args, valued, Numbers::Flags, Some(known)) {
+        Ok(o) => o,
+        Err(e) => return fail(cmd, &e).max(if by_pattern { 2 } else { 1 }),
+    };
+    if !by_pattern && o.any(&["l", "list"]) {
+        return list_signals(cmd, &[]);
+    }
+    if let Some(name) = o.val(&["s", "signal"]) {
+        number = match signal_of(name) {
+            Some(n) => n,
+            None => return bad_signal(cmd, name).max(2),
+        };
+    }
+    let parents = match parents(cmd, &o) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut names = o.texts();
+    if names.is_empty() && parents.is_some() {
+        names.push(String::new());
+    }
+    if names.is_empty() || (by_pattern && names.len() > 1) {
+        let usage = if by_pattern { "[-signal] [-x] [-f] [-n] [-o] [-P parent] pattern" } else { "[-signal] [-i] [-v] [-q] [-r] name..." };
+        terminal::diagnostic(cmd, &format!("usage: {cmd} {usage}"));
         return 2;
     }
-    let (verbose, quiet) = (o.any(&["v", "verbose", "e", "echo"]), o.any(&["q", "quiet"]));
-    // the signal: -9, -KILL, -s KILL
-    let number = match o.val(&["s", "signal"]).map(signal_of) {
-        Some(Some(n)) => n,
-        Some(None) => return fail(cmd, "invalid signal specification").max(2),
-        None => {
-            let hard = split(tail).iter().any(|a| !a.quoted && matches!(a.text.as_str(), "-9" | "-KILL" | "-SIGKILL"));
-            if hard {
-                9
-            } else {
-                15
-            }
-        }
-    };
+    let (verbose, quiet) = (o.any(if by_pattern { &["e", "echo"] } else { &["v", "verbose"] }), o.any(&["q", "quiet"]));
     let mut out = Out::new();
     let mut r = 0;
-    for a in &o.args {
-        let found = if cmd == "pkill" {
-            match pick(&a.text, o.any(&["x", "exact"]), o.any(&["f", "full"]), true) {
-                Ok(v) => newest_or_oldest(v, &o),
+    for name in &names {
+        let found = if by_pattern || o.any(&["r", "regexp"]) {
+            match pick(name, o.any(&["x", "exact"]), o.any(&["f", "full"]), true) {
+                Ok(mut v) => {
+                    if let Some(parents) = &parents {
+                        v.retain(|p| parents.contains(&p.parent));
+                    }
+                    newest_or_oldest(v, &o)
+                }
                 Err(e) => return fail(cmd, &e).max(2),
             }
         } else {
             // killall takes names, not patterns
-            let wanted = short_name(&a.text).to_lowercase();
+            let wanted = short_name(name).to_lowercase();
             let me = unsafe { GetCurrentProcessId() };
             processes().into_iter().filter(|p| p.pid != me && short_name(&p.name).to_lowercase() == wanted).collect()
         };
+        if o.any(&["c", "count"]) {
+            out.line(&found.len().to_string());
+        }
         if found.is_empty() {
-            if cmd == "killall" && !quiet {
-                out.fail(cmd, &format!("{}: no process found", a.text));
+            if !by_pattern && !quiet {
+                out.fail(cmd, &format!("{name}: no process found"));
             }
             r = 1;
             continue;
         }
         for p in &found {
+            let who = format!("{}({})", short_name(&p.name), p.pid);
+            if !by_pattern && o.any(&["i", "interactive"]) {
+                out.flush();
+                if !confirm(&format!("Kill {who}? (y/N) ")) {
+                    continue;
+                }
+            }
             match signal(p.pid, number) {
-                Ok(()) if verbose => out.line(&format!("Killed {}({})", short_name(&p.name), p.pid)),
+                Ok(()) if verbose => out.line(&format!("Killed {who} with signal {number}")),
                 Ok(()) => {}
-                Err(why) => r = out.fail(cmd, &format!("{}({}): {why}", short_name(&p.name), p.pid)),
+                Err(why) => r = out.fail(cmd, &format!("{who}: {why}")),
             }
         }
     }
@@ -957,10 +1065,11 @@ pub fn environment() -> Vec<(String, String)> {
     env_entries(&env_block()).into_iter().filter(|(n, _)| !n.starts_with('=')).collect()
 }
 
-fn print_environment() {
+fn print_environment(end: &[u8]) {
     let mut out = Out::new();
     for (n, v) in environment() {
-        out.line(&format!("{n}={v}"));
+        out.text(&format!("{n}={v}"));
+        out.bytes(end);
     }
 }
 
@@ -974,27 +1083,45 @@ fn is_assignment(word: &str) -> bool {
 
 pub fn env(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     if cmd == "printenv" {
-        let names: Vec<String> = split(tail).into_iter().map(|a| a.text).filter(|t| !t.starts_with('-')).collect();
+        let o = options!(cmd, tail, &[], Numbers::Flags, "0 null");
+        let end: &[u8] = if o.any(&["0", "null"]) { b"\0" } else { b"\r\n" };
+        let names = o.texts();
         if names.is_empty() {
-            print_environment();
+            print_environment(end);
             return 0;
         }
         let mut out = Out::new();
         let mut r = 0;
         for n in &names {
             match get_env(n) {
-                Some(v) => out.line(&v),
+                Some(v) => {
+                    out.text(&v);
+                    out.bytes(end);
+                }
                 None => r = 1,
             }
         }
         return r;
     }
-    let (o, mut rest) = match leading(cmd, tail, &["u", "unset"]) {
+    // What env itself cannot do is 125, so that it is not taken for the answer of the command.
+    let own = |why: &str| {
+        fail(cmd, why);
+        125
+    };
+    let (o, mut rest) = match leading(cmd, tail, &["u", "unset"], Some("i ignore-environment 0 null")) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    if o.any(&["i", "ignore-environment"]) {
-        return fail(cmd, "-i is not supported: Windows programs do not start without the system's own variables");
+    // a - alone asks for the same as -i
+    if o.any(&["i", "ignore-environment"]) || rest.first().is_some_and(|a| a.text == "-" && !a.quoted) {
+        return own("-i is not supported: Windows programs do not start without the system's own variables");
+    }
+    if let Some(name) = o.vals(&["u", "unset"]).into_iter().find(|n| n.is_empty() || n.contains('=')) {
+        return own(&format!("cannot unset '{name}': Invalid argument"));
+    }
+    let assignments = rest.iter().take_while(|a| is_assignment(&a.text)).count();
+    if o.any(&["0", "null"]) && rest.len() > assignments {
+        return own("cannot specify --null (-0) with command");
     }
     let mut saved: Vec<(String, Option<String>)> = Vec::new();
     let mut change = |name: &str, value: Option<&str>| {
@@ -1004,17 +1131,16 @@ pub fn env(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     for name in o.vals(&["u", "unset"]) {
         change(name, None);
     }
-    let assignments = rest.iter().take_while(|a| is_assignment(&a.text)).count();
     for a in rest.drain(..assignments) {
         if let Some((name, value)) = a.text.split_once('=') {
             change(name, Some(value));
         }
     }
     let r = if rest.is_empty() {
-        print_environment();
+        print_environment(if o.any(&["0", "null"]) { b"\0" } else { b"\r\n" });
         0
     } else {
-        run_words(sh, &rest)
+        run_words(sh, cmd, &rest)
     };
     // what was changed for the command is put back as it was
     for (name, value) in saved.into_iter().rev() {
@@ -1082,17 +1208,44 @@ fn path_list(value: &str) -> String {
     parts.join(";")
 }
 
-pub fn export(_sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
-    let words: Vec<Arg> = split(tail).into_iter().filter(|a| a.quoted || !a.text.starts_with('-')).collect();
+/// The words of `export` and `unset` that are names: what follows their options. The options are few, and
+/// one that is not known is refused, as the shell these two come from does.
+fn names_after(cmd: &str, tail: &str, known: &[&str], why: &str) -> Result<Vec<Arg>, i32> {
+    let mut words = split(tail);
+    let mut options = 0;
+    for a in &words {
+        if a.quoted || !a.text.starts_with('-') || a.text.len() == 1 {
+            break;
+        }
+        options += 1;
+        if a.text == "--" {
+            break;
+        }
+        if !known.contains(&a.text.as_str()) {
+            fail(cmd, &format!("{}: invalid option{why}", a.text));
+            return Err(2);
+        }
+    }
+    words.drain(..options);
+    Ok(words)
+}
+
+pub fn export(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
+    // -p: the list, which no name at all gives too
+    let words =
+        match names_after(cmd, tail, &["-p"], " (every variable here is exported, so -n has no meaning; there are no functions for -f)") {
+            Ok(words) => words,
+            Err(code) => return code,
+        };
     if words.is_empty() {
-        print_environment();
+        print_environment(b"\r\n");
         return 0;
     }
     for a in &words {
         // a name alone marks a variable for export, which every variable here already is
         let Some((name, value)) = a.text.split_once('=') else { continue };
         if name.is_empty() {
-            return fail("export", &format!("'{}': not a valid identifier", a.text));
+            return fail(cmd, &format!("'{}': not a valid identifier", a.text));
         }
         let value = if name.to_ascii_uppercase().ends_with("PATH") {
             path_list(value)
@@ -1106,19 +1259,36 @@ pub fn export(_sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
     0
 }
 
-pub fn unset(_sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
-    for a in split(tail) {
-        if !a.text.starts_with('-') {
+pub fn unset(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
+    // -v: variables, which is all there is to unset
+    let words = match names_after(cmd, tail, &["-v"], " (there are no functions here for -f, and no name references for -n)") {
+        Ok(words) => words,
+        Err(code) => return code,
+    };
+    let mut r = 0;
+    for a in &words {
+        if a.text.is_empty() || a.text.contains('=') {
+            r = fail(cmd, &format!("'{}': not a valid identifier", a.text));
+        } else {
             set_env(&a.text, None);
         }
     }
-    0
+    r
 }
 
 // ---- the system ------------------------------------------------------------------------------------
 
 pub fn uname(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(
+        cmd,
+        tail,
+        &[],
+        Numbers::Flags,
+        "a all s kernel-name n nodename r kernel-release v kernel-version m machine p processor i hardware-platform o operating-system"
+    );
+    if let Some(extra) = o.args.first() {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
     let all = o.any(&["a", "all"]);
     let version = windows_version();
     let release = version.rsplit_once('.').map_or(version.as_str(), |x| x.0).to_string();
@@ -1147,7 +1317,10 @@ pub fn uname(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 }
 
 pub fn uptime(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &[], Numbers::Flags, "s since p pretty");
+    if let Some(extra) = o.args.first() {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
     let up = unsafe { GetTickCount64() } / 1000;
     let (days, hours, minutes) = (up / 86400, up / 3600 % 24, up / 60 % 60);
     let plural = |n: u64, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
@@ -1205,19 +1378,20 @@ fn page_files() -> Option<(u64, u64)> {
 }
 
 pub fn free(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &[], Numbers::Flags, "b bytes k kibi m mebi g gibi h human t total");
+    if let Some(extra) = o.args.first() {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
     let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
         return fail(cmd, &os_error(last_error()));
     }
-    let unit: u64 = if o.any(&["b", "bytes"]) {
-        1
-    } else if o.any(&["m", "mebi"]) {
-        1 << 20
-    } else if o.any(&["g", "gibi"]) {
-        1 << 30
-    } else {
-        1 << 10
+    // the last of the units that were asked for
+    let unit: u64 = match o.last(&["b", "bytes", "k", "kibi", "m", "mebi", "g", "gibi"]).map(|(name, _)| &name[..1]) {
+        Some("b") => 1,
+        Some("m") => 1 << 20,
+        Some("g") => 1 << 30,
+        _ => 1 << 10,
     };
     let human_sizes = o.any(&["h", "human"]);
     let show = |n: u64| if human_sizes { human(n) } else { (n / unit).to_string() };
@@ -1315,9 +1489,18 @@ pub fn free(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     0
 }
 
-pub fn nproc(_sh: &mut Shell, _cmd: &str, _tail: &str) -> i32 {
-    // every processor group
-    Out::new().line(&unsafe { GetActiveProcessorCount(0xFFFF) }.max(1).to_string());
+pub fn nproc(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
+    // --all: the processors that are there are the ones this shell may use
+    let o = options!(cmd, tail, &["ignore"], Numbers::Flags, "all");
+    if let Some(extra) = o.args.first() {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
+    let Ok(ignored) = o.num(&["ignore"]) else {
+        return fail(cmd, &format!("invalid number: '{}'", o.val(&["ignore"]).unwrap_or("")));
+    };
+    // every processor group; and never fewer than one
+    let all = unsafe { GetActiveProcessorCount(0xFFFF) }.max(1) as usize;
+    Out::new().line(&all.saturating_sub(ignored.unwrap_or(0)).max(1).to_string());
     0
 }
 
@@ -1336,9 +1519,15 @@ fn rid(sid: *const c_void) -> u32 {
 }
 
 pub fn id(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    // -r: the real user and the one in effect are the same here
+    let o = options!(cmd, tail, &[], Numbers::Flags, "u user g group G groups n name r real");
     if !o.args.is_empty() {
         return fail(cmd, "only the user running this shell can be shown");
+    }
+    match [&["u", "user"], &["g", "group"], &["G", "groups"]].iter().filter(|names| o.any(&names[..])).count() {
+        0 if o.any(&["n", "name", "r", "real"]) => return fail(cmd, "cannot print only names or real IDs in default format"),
+        0 | 1 => {}
+        _ => return fail(cmd, "cannot print \"only\" of more than one choice"),
     }
     let tokens = Tokens::new();
     let mut accounts = Accounts::new();
@@ -1418,12 +1607,16 @@ pub fn falsy(_sh: &mut Shell, _cmd: &str, _tail: &str) -> i32 {
 }
 
 pub fn time(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let (mut name, mut rest) = head_word(tail);
-    let posix = name == "-p";
-    if posix {
+    // a command typed here is run as it was written; one from find or xargs comes as words
+    let mut words = if is_list(tail) { split(tail) } else { Vec::new() };
+    let (mut name, mut rest) = if is_list(tail) { ("", "") } else { head_word(tail) };
+    let posix = name == "-p" || words.first().is_some_and(|a| a.text == "-p");
+    if posix && words.is_empty() {
         (name, rest) = head_word(rest);
+    } else if posix {
+        words.remove(0);
     }
-    if name.is_empty() {
+    if name.is_empty() && words.is_empty() {
         return fail(cmd, "usage: time command");
     }
     let clock = || {
@@ -1441,7 +1634,7 @@ pub fn time(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     };
     let (user0, sys0) = used(sh);
     let start = clock();
-    let r = sh.run_command(name, rest);
+    let r = if words.is_empty() { sh.run_command(name, rest) } else { run_words(sh, cmd, &words) };
     let ms = clock().saturating_sub(start) / 10_000;
     let (user1, sys1) = used(sh);
     let (user, sys) = (user1.saturating_sub(user0) / 10_000, sys1.saturating_sub(sys0) / 10_000);
@@ -1478,8 +1671,20 @@ fn moment(ft: u64, utc: bool) -> Moment {
     Moment { st, offset, unix: unix_secs(ft), fraction: ft % 10_000_000, utc }
 }
 
+/// The last second Windows has a date for, counted from the start of 1601: its calendar ends with the year
+/// 30827.
+const LAST_SECOND: i64 = 922_314_988_799;
+
+/// Seconds since 1970 as a file time; what is before or after the calendar of Windows is its first or last
+/// moment.
 fn file_time(unix: i64) -> u64 {
-    (unix + 11_644_473_600).max(0) as u64 * 10_000_000
+    unix.saturating_add(11_644_473_600).clamp(0, LAST_SECOND) as u64 * 10_000_000
+}
+
+/// The same, or nothing for a moment that is not in that calendar.
+fn file_time_within(unix: i64) -> Option<u64> {
+    let secs = unix.checked_add(11_644_473_600).filter(|s| (0..=LAST_SECOND).contains(s))?;
+    Some(secs as u64 * 10_000_000)
 }
 
 /// The moment a local wall-clock time names. How far local time is from UTC depends on the date (summer
@@ -1616,21 +1821,38 @@ fn strftime(format: &str, m: &Moment) -> String {
 }
 
 /// The moment a `date -d` text names: `@seconds`, `2026-12-10 14:30`, `yesterday`, `3 days ago`,
-/// `next week`.
+/// `next week`. Nothing for a day that no calendar has (February 31st) or that Windows has no date for.
+pub fn when_exactly(text: &str, utc: bool) -> Option<u64> {
+    named(text, utc, false)
+}
+
+/// The same for numbers that were worked out and not typed (awk's mktime): the days after the end of a
+/// month run on into the next one.
 pub fn when(text: &str, utc: bool) -> Option<u64> {
+    named(text, utc, true)
+}
+
+fn named(text: &str, utc: bool, runs_on: bool) -> Option<u64> {
     const SECOND: i64 = 10_000_000;
+    const YEARS: std::ops::RangeInclusive<i64> = 1601..=30827;
     let t = text.trim().to_ascii_lowercase();
     let now = now_ft();
     if let Some(secs) = t.strip_prefix('@') {
-        return secs.trim().parse::<i64>().ok().map(file_time);
+        return file_time_within(secs.trim().parse::<i64>().ok()?);
     }
-    let shifted = |seconds: i64| Some((now as i64 + seconds * SECOND).max(0) as u64);
+    // a number of any size may be typed: what leads out of the calendar is no date
+    let shifted = |seconds: i64| {
+        let ft = (now as i64).checked_add(seconds.checked_mul(SECOND)?)?;
+        (0..=LAST_SECOND * SECOND).contains(&ft).then_some(ft as u64)
+    };
     match t.as_str() {
         "" | "now" | "today" => return Some(now),
         "yesterday" => return shifted(-86400),
         "tomorrow" => return shifted(86400),
         _ => {}
     }
+    let length =
+        |y: i64, m: i64| days_from_civil(if m == 12 { y + 1 } else { y }, if m == 12 { 1 } else { m + 1 }, 1) - days_from_civil(y, m, 1);
     let words: Vec<&str> = t.split_whitespace().collect();
     let relative = match words.as_slice() {
         ["next", unit] => Some((1, *unit, false)),
@@ -1640,7 +1862,7 @@ pub fn when(text: &str, utc: bool) -> Option<u64> {
         _ => None,
     };
     if let Some((n, unit, ago)) = relative {
-        let n = if ago { -n } else { n };
+        let n = if ago { n.checked_neg()? } else { n };
         let seconds = match unit.trim_end_matches('s') {
             "sec" | "second" => 1,
             "min" | "minute" => 60,
@@ -1651,14 +1873,19 @@ pub fn when(text: &str, utc: bool) -> Option<u64> {
             "month" | "year" => {
                 // by the calendar: the same day of another month, or its last day when it has no such day
                 let (st, _) = local(now);
-                let months = st.wYear as i64 * 12 + st.wMonth as i64 - 1 + if unit.starts_with('y') { n * 12 } else { n };
+                let months = (st.wYear as i64 * 12 + st.wMonth as i64 - 1).checked_add(if unit.starts_with('y') {
+                    n.checked_mul(12)?
+                } else {
+                    n
+                })?;
                 let (y, m) = (months.div_euclid(12), months.rem_euclid(12) + 1);
-                let length =
-                    days_from_civil(if m == 12 { y + 1 } else { y }, if m == 12 { 1 } else { m + 1 }, 1) - days_from_civil(y, m, 1);
+                if !YEARS.contains(&y) {
+                    return None;
+                }
                 return Some(from_local(civil_secs(
                     y,
                     m,
-                    (st.wDay as i64).min(length),
+                    (st.wDay as i64).min(length(y, m)),
                     st.wHour as i64,
                     st.wMinute as i64,
                     st.wSecond as i64,
@@ -1666,7 +1893,7 @@ pub fn when(text: &str, utc: bool) -> Option<u64> {
             }
             _ => return None,
         };
-        return shifted(n * seconds);
+        return shifted(n.checked_mul(seconds)?);
     }
     // a date, a time of day after it or not, a Z for UTC or not
     let (body, zulu) = match t.strip_suffix('z') {
@@ -1686,72 +1913,91 @@ pub fn when(text: &str, utc: bool) -> Option<u64> {
         [h, min, s] => (*h, *min, *s),
         _ => return None,
     };
-    if !(1..=12).contains(m)
-        || !(1..=31).contains(d)
-        || !(0..24).contains(&h)
-        || !(0..60).contains(&min)
-        || !(0..62).contains(&s)
-        || *y < 1601
-    {
+    if !YEARS.contains(y) || !(1..=12).contains(m) || !(0..24).contains(&h) || !(0..60).contains(&min) {
+        return None;
+    }
+    // a minute may have a 61st second; what was worked out may be a little more than that
+    let (days, seconds) = if runs_on { (31, 61) } else { (length(*y, *m), 60) };
+    if !(1..=days).contains(d) || !(0..=seconds).contains(&s) {
         return None;
     }
     let secs = civil_secs(*y, *m, *d, h, min, s);
-    Some(if utc || zulu { file_time(secs) } else { from_local(secs) })
+    if utc || zulu {
+        file_time_within(secs)
+    } else {
+        Some(from_local(secs))
+    }
 }
 
 pub fn date(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["d", "date", "r", "reference", "I?", "rfc-3339"], Numbers::Flags);
+    // The clock is not set here (-s, or a date as the operand): that is for the DATE and TIME of Windows.
+    let o = options!(
+        cmd,
+        tail,
+        &["d", "date", "r", "reference", "I?", "iso-8601?", "rfc-3339"],
+        Numbers::Flags,
+        "u utc universal R rfc-email rfc-2822"
+    );
     let utc = o.any(&["u", "utc", "universal"]);
-    let ft = if let Some(text) = o.val(&["d", "date"]) {
-        match when(text, utc) {
+    let ft = match (o.val(&["d", "date"]), o.val(&["r", "reference"])) {
+        (Some(_), Some(_)) => return fail(cmd, "the options to specify dates for printing are mutually exclusive"),
+        (Some(text), None) => match when_exactly(text, utc) {
             Some(ft) => ft,
             None => return fail(cmd, &format!("invalid date '{text}'")),
-        }
-    } else if let Some(file) = o.val(&["r", "reference"]) {
-        match stat(&to_windows(file)) {
+        },
+        (None, Some(file)) => match stat(&exact(&to_windows(file))) {
             Some(e) => e.mtime,
             None => return fail(cmd, &format!("{file}: No such file or directory")),
-        }
-    } else {
-        now_ft()
+        },
+        (None, None) => now_ft(),
     };
-    let mut format = "%a %b %e %H:%M:%S %Z %Y".to_string();
-    if o.any(&["I", "iso-8601"]) {
-        format = match o.val(&["I", "iso-8601"]).unwrap_or("") {
-            "" | "date" => "%F",
-            "hours" => "%FT%H%:z",
-            "minutes" => "%FT%H:%M%:z",
-            "seconds" => "%FT%T%:z",
-            "ns" => "%FT%T,%N%:z",
-            other => return fail(cmd, &format!("invalid argument '{other}' for '--iso-8601'")),
+    // one of a few words, which may be cut short as long as it is still clear which is meant
+    let one_of = |value: &str, all: &[(&str, &'static str)]| {
+        let fits: Vec<&'static str> = all.iter().filter(|(name, _)| !value.is_empty() && name.starts_with(value)).map(|x| x.1).collect();
+        match (all.iter().find(|(name, _)| *name == value), fits.as_slice()) {
+            (Some(exact), _) => Some(exact.1),
+            (None, [one]) => Some(*one),
+            _ => None,
         }
-        .to_string();
+    };
+    let mut formats: Vec<String> = Vec::new();
+    if o.any(&["I", "iso-8601"]) {
+        let kinds = [("date", "%F"), ("hours", "%FT%H%:z"), ("minutes", "%FT%H:%M%:z"), ("seconds", "%FT%T%:z"), ("ns", "%FT%T,%N%:z")];
+        match o.val(&["I", "iso-8601"]).map_or(Some("%F"), |kind| one_of(kind, &kinds)) {
+            Some(f) => formats.push(f.to_string()),
+            None => return fail(cmd, &format!("invalid argument '{}' for '--iso-8601'", o.val(&["I", "iso-8601"]).unwrap_or(""))),
+        }
     }
     if let Some(kind) = o.val(&["rfc-3339"]) {
-        format = match kind {
-            "date" => "%F",
-            "seconds" => "%F %T%:z",
-            "ns" => "%F %T.%N%:z",
-            other => return fail(cmd, &format!("invalid argument '{other}' for '--rfc-3339'")),
+        match one_of(kind, &[("date", "%F"), ("seconds", "%F %T%:z"), ("ns", "%F %T.%N%:z")]) {
+            Some(f) => formats.push(f.to_string()),
+            None => return fail(cmd, &format!("invalid argument '{kind}' for '--rfc-3339'")),
         }
-        .to_string();
     }
     if o.any(&["R", "rfc-email", "rfc-2822"]) {
-        format = "%a, %d %b %Y %H:%M:%S %z".to_string();
+        formats.push("%a, %d %b %Y %H:%M:%S %z".to_string());
     }
-    match o.args.as_slice() {
-        [] => {}
-        [one] if one.text.starts_with('+') => format = one.text[1..].to_string(),
-        [one, ..] => {
-            return fail(cmd, &format!("invalid date '{}' (setting the clock is not done here: use the Windows DATE and TIME)", one.text))
+    for a in &o.args {
+        match a.text.strip_prefix('+') {
+            Some(format) => formats.push(format.to_string()),
+            None => {
+                return fail(cmd, &format!("invalid date '{}' (setting the clock is not done here: use the Windows DATE and TIME)", a.text))
+            }
         }
     }
+    if let Some(extra) = o.args.get(1) {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
+    if formats.len() > 1 {
+        return fail(cmd, "multiple output formats specified");
+    }
+    let format = formats.pop().unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".to_string());
     Out::new().line(&strftime(&format, &moment(ft, utc)));
     0
 }
 
 pub fn watch(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let (o, words) = match leading(cmd, tail, &["n", "interval"]) {
+    let (o, words) = match leading(cmd, tail, &["n", "interval"], Some("t no-title")) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -1795,7 +2041,7 @@ pub fn watch(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             let gap = width.saturating_sub(terminal::width(&left) + right.len()).max(2);
             io::outln(&format!("{}{left}{}{}{}{right}{}\r\n", pal.accent, pal.off, " ".repeat(gap), pal.muted, pal.off));
         }
-        r = run_words(sh, &words);
+        r = run_words(sh, cmd, &words);
         if !nap((seconds * 1000.0) as u64) {
             break;
         }
@@ -1818,7 +2064,7 @@ fn on_disk(path: &str) -> String {
 }
 
 pub fn which(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &[], Numbers::Flags, "a all");
     let all = o.any(&["a", "all"]);
     let mut out = Out::new();
     let mut r = i32::from(o.args.is_empty());
@@ -1892,7 +2138,8 @@ fn console_list(length: &[u8], read: &[u8], exe: &[u16]) -> Option<Vec<String>> 
         return None;
     }
     unsafe {
-        let (length, read): (AliasLength, AliasRead) = (std::mem::transmute(length), std::mem::transmute(read));
+        let length = std::mem::transmute::<*const c_void, AliasLength>(length);
+        let read = std::mem::transmute::<*const c_void, AliasRead>(read);
         let bytes = length(exe.as_ptr());
         if bytes == 0 {
             return Some(Vec::new());
@@ -2028,7 +2275,18 @@ pub fn sudo(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         return fail(cmd, "cannot ask for elevation on this system");
     }
     let f: ShellExecuteExW = unsafe { std::mem::transmute(f) };
-    let mut command = tail.trim();
+    let line;
+    let mut command = if is_list(tail) {
+        // it is read as a command line over there, so a name has to come through that whole
+        let words = split(tail);
+        if let Some(a) = words.iter().find(|a| a.text.contains(['"', '%', '!', '\r', '\n'])) {
+            return fail(cmd, &format!("'{}' cannot be passed on safely", a.text));
+        }
+        line = words.iter().map(|a| if a.given { format!("\"{}\"", a.text) } else { quote(&a.text) }).collect::<Vec<_>>().join(" ");
+        line.as_str()
+    } else {
+        tail.trim()
+    };
     while command.starts_with('-') {
         let (option, after) = head_word(command);
         if !matches!(option, "-i" | "-s" | "-E" | "-H" | "--") {
@@ -2096,118 +2354,124 @@ pub fn apt(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     sh.run_command("winget", &mapped)
 }
 
+/// The name a download gets when none is given: the last part of the address, or index.html for one that
+/// has none.
+fn name_in_url(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let after_host = path.split_once("://").map_or(path, |x| x.1);
+    let last = after_host.split_once('/').map_or("", |x| x.1).rsplit('/').next().unwrap_or("");
+    // what Windows does not take in a name; a drive, a stream or another folder is not to be made of it
+    let name: String =
+        last.chars().map(|c| if c < ' ' || matches!(c, '\\' | ':' | '*' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    match name.trim_end_matches(['.', ' ']) {
+        "" => "index.html".to_string(),
+        n => n.to_string(),
+    }
+}
+
 pub fn wget(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(
-        cmd,
-        tail,
+    // wget has options of two letters with one dash
+    let args = split(tail).into_iter().map(|a| match a.text.as_str() {
+        "-nc" => Arg::typed("--no-clobber"),
+        "-nv" => Arg::typed("--no-verbose"),
+        _ => a,
+    });
+    let o = match getopt(
+        args.collect(),
         &["O", "output-document", "P", "directory-prefix", "U", "user-agent", "t", "tries", "T", "timeout", "header"],
-        Numbers::Flags
-    );
+        Numbers::Flags,
+        Some("q quiet c continue no-check-certificate no-clobber no-verbose"),
+    ) {
+        Ok(o) => o,
+        Err(e) => return fail(cmd, &e).max(2),
+    };
     if o.args.is_empty() {
         return fail(cmd, "missing URL");
     }
-    let mut common = String::from(" -L");
-    if o.any(&["q", "quiet"]) {
+    // an address is taken as it is ([] and {} in it too), and an error page is not the file asked for
+    let mut common: Vec<Arg> = ["curl", "-L", "--globoff", "--fail"].iter().map(|w| Arg::typed(w)).collect();
+    let mut add = |words: &[&str]| common.extend(words.iter().map(|w| Arg::given(w.to_string())));
+    if o.any(&["q", "quiet", "no-verbose"]) {
         // quiet, but a failure is still said
-        common.push_str(" -sS");
-    }
-    if o.any(&["c", "continue"]) {
-        common.push_str(" -C -");
+        add(&["-sS"]);
     }
     if o.has("no-check-certificate") {
-        common.push_str(" -k");
+        add(&["-k"]);
     }
     if let Some(agent) = o.val(&["U", "user-agent"]) {
-        common.push_str(&format!(" -A \"{agent}\""));
+        add(&["-A", agent]);
     }
     for header in o.vals(&["header"]) {
-        common.push_str(&format!(" -H \"{header}\""));
+        add(&["-H", header]);
     }
     if let Some(n) = o.val(&["t", "tries"]) {
-        common.push_str(&format!(" --retry {n}"));
+        // how often in all, and 0 for no end to it
+        match n.parse::<u32>() {
+            Ok(0) => add(&["--retry", "1000000"]),
+            Ok(n) => add(&["--retry", &(n - 1).to_string()]),
+            Err(_) => return fail(cmd, &format!("--tries: invalid number '{n}'")).max(2),
+        }
     }
     if let Some(n) = o.val(&["T", "timeout"]) {
-        common.push_str(&format!(" --connect-timeout {n}"));
+        if n.parse::<u32>().is_err() {
+            return fail(cmd, &format!("--timeout: invalid time period '{n}'")).max(2);
+        }
+        add(&["--connect-timeout", n, "--speed-limit", "1", "--speed-time", n]);
     }
-    if let Some(dir) = o.val(&["P", "directory-prefix"]) {
-        common.push_str(&format!(" --create-dirs --output-dir \"{}\"", to_windows(dir)));
+    let goes_on = o.any(&["c", "continue"]);
+    let folder = o.val(&["P", "directory-prefix"]).map(to_windows).unwrap_or_default();
+    if !folder.is_empty() {
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            return fail(cmd, &format!("{folder}: {}", os_error(e.raw_os_error().unwrap_or(0) as u32))).max(3);
+        }
     }
     sh.fs_touched = true;
     let mut r = 0;
     for a in &o.args {
         let url = a.text.as_str();
-        let target = match o.val(&["O", "output-document"]) {
-            Some("-") => String::new(),
-            Some(file) => format!(" -o \"{}\"", to_windows(file)),
-            None => {
-                // the last part of the address is the file's name; an address without one is a page
-                let path = url.split(['?', '#']).next().unwrap_or(url);
-                let after_host = path.split_once("://").map_or(path, |x| x.1);
-                if after_host.contains('/') && !after_host.ends_with('/') {
-                    " -O".to_string()
-                } else {
-                    " -o index.html".to_string()
+        let mut words = common.clone();
+        match o.val(&["O", "output-document"]) {
+            Some("-") => {}
+            Some(file) => {
+                let file = to_windows(file);
+                if o.has("no-clobber") && exists(&file) {
+                    io::errln(&format!("File '{file}' already there; not retrieving."));
+                    continue;
                 }
+                if goes_on {
+                    words.extend([Arg::typed("-C"), Arg::typed("-")]);
+                }
+                words.extend([Arg::typed("-o"), Arg::given(file)]);
             }
-        };
-        let code = sh.run_command("curl", &format!("{common}{target} \"{url}\""));
-        if code != 0 {
-            r = code;
+            None => {
+                // a file that is there is not written over: the new one gets a number, unless it is the rest
+                // of the old one that is wanted (-c), or nothing at all (-nc)
+                let mut file = join(&folder, &name_in_url(url));
+                if goes_on {
+                    words.extend([Arg::typed("-C"), Arg::typed("-")]);
+                } else if exists(&file) {
+                    if o.has("no-clobber") {
+                        io::errln(&format!("File '{file}' already there; not retrieving."));
+                        continue;
+                    }
+                    file = (1u32..).map(|n| format!("{file}.{n}")).find(|f| !exists(f)).unwrap_or(file);
+                }
+                if !o.any(&["q", "quiet"]) {
+                    io::errln(&format!("Saving to: '{file}'"));
+                }
+                words.extend([Arg::typed("-o"), Arg::given(file)]);
+            }
+        }
+        words.extend([Arg::typed("--url"), Arg::given(url.to_string())]);
+        match run_exactly(sh, cmd, &words) {
+            Ok(0) => {}
+            // the server said no
+            Ok(22) => r = 8,
+            Ok(_) => r = 4,
+            Err(code) => return code,
         }
     }
     r
-}
-
-pub fn unzip(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["d", "x"], Numbers::Flags);
-    let mut names = o.texts();
-    if names.is_empty() {
-        return fail(cmd, "usage: unzip [-l] archive [-d folder]");
-    }
-    let mut archive = to_windows(&names.remove(0));
-    if !exists(&archive) && exists(&format!("{archive}.zip")) {
-        archive.push_str(".zip");
-    }
-    if o.any(&["l", "v", "t"]) {
-        return sh.run_command("tar", &format!(" -tvf \"{archive}\""));
-    }
-    let mut args = format!(" -xf \"{archive}\"");
-    if let Some(dir) = o.val(&["d"]) {
-        let dir = to_windows(dir);
-        // tar goes into a folder only if it is there
-        if !is_dir(&dir) && super::files::mkdir(sh, cmd, &format!(" -p \"{dir}\"")) != 0 {
-            return 1;
-        }
-        args.push_str(&format!(" -C \"{dir}\""));
-    }
-    if o.has("n") {
-        // never overwrite
-        args.push_str(" -k");
-    }
-    for member in &names {
-        args.push_str(&format!(" \"{member}\""));
-    }
-    sh.fs_touched = true;
-    sh.run_command("tar", &args)
-}
-
-pub fn zip(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
-    let mut names = operands(&o.args);
-    if names.len() < 2 {
-        return fail(cmd, "usage: zip [-r] archive file...");
-    }
-    let mut archive = names.remove(0);
-    if !base_name(&archive).contains('.') {
-        archive.push_str(".zip");
-    }
-    // -a: the kind of archive is what its name says. tar takes folders whole, as zip -r does.
-    let mut args = format!(" -a -c -f \"{archive}\"");
-    for n in &names {
-        args.push_str(&format!(" \"{n}\""));
-    }
-    sh.fs_touched = true;
-    sh.run_command("tar", &args)
 }
 
 pub fn ifconfig(sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
@@ -2215,7 +2479,12 @@ pub fn ifconfig(sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
     sh.run_command("ipconfig", if all { " /all" } else { "" })
 }
 
-pub fn traceroute(sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
+pub fn traceroute(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
+    if is_list(tail) {
+        let mut words = vec![Arg::typed("tracert")];
+        words.extend(split(tail));
+        return run_words(sh, cmd, &words);
+    }
     sh.run_command("tracert", tail)
 }
 

@@ -83,8 +83,22 @@ largest --clear
 update self --check
 ```
 
-Press **Ctrl+R** to search history, **Right** to accept a suggestion, or **Tab**
-to complete a path. Use `cmd-rs.exe /d /c build.cmd` to run a batch file and exit.
+Press **Tab** to complete a command, argument, or path. Press it again to
+cycle matches, or use **Shift+Tab** to go backwards. In the enhanced editor,
+a second Tab on a unique folder completes an entry inside it.
+
+- Type `ls -` and press **Tab** for `-l`, then again for `-a`. Use `ls --` for long options.
+- At the start of a command, Tab cycles runnable commands and aliases. Use `./` or `.\` to start a path.
+- Type `git sta` and press **Tab** for `git status`. Common Git, Cargo, npm and pnpm subcommands are built in.
+- Type `ls --color=n` and press **Tab** for `ls --color=never`.
+- Use `cd` to complete folders only. After `ls -- `, Tab treats dash-prefixed names as paths.
+- If nothing runnable matches, Tab completes a file name.
+
+Option completion uses cmd-rs's built-in command help. Press **Ctrl+R** to
+search history, **Right** to accept a visible suggestion, or **Ctrl+Right**
+to take one word. **End** moves the cursor without accepting a suggestion.
+
+Use `cmd-rs.exe /d /c build.cmd` to run a batch file and exit.
 
 Use `largest` to [find large files](docs/GUIDE.md#find-large-files) without printing the entire directory tree.
 

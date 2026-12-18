@@ -66,12 +66,17 @@ pub(super) fn inspect(path: &Path, o: &Options, mut alias: impl FnMut(PathBuf)) 
                         .ancestors()
                         .skip(1)
                         .take_while(|p| !o.roots.iter().any(|r| r == p))
-                        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0));
+                        // a folder the scan does not go into hides the names in it here too
+                        .all(|p| {
+                            p.file_name().is_none_or(|name| !o.skip_folder(name))
+                                && fs::symlink_metadata(p).is_ok_and(|m| !o.skip(m.file_attributes()))
+                        });
                     if safe
                         && info(&sibling).is_some_and(|s| {
                             s.dwVolumeSerialNumber == id.dwVolumeSerialNumber
                                 && s.nFileIndexHigh == id.nFileIndexHigh
                                 && s.nFileIndexLow == id.nFileIndexLow
+                                && !o.skip(s.dwFileAttributes)
                         })
                     {
                         alias(sibling);

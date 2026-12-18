@@ -3,8 +3,13 @@ fn main() {
     embed_icon("docs/images/cmd-rs.ico");
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     println!("cargo:rerun-if-changed=cmd-rs.manifest");
+    // Batch files call each other, and commands nest, on the main thread: Windows' default of 1 MB holds
+    // fewer levels than cmd.exe manages. Only what is used is ever committed.
+    println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{dir}\\cmd-rs.manifest");
+    // Load the DLLs linked at startup from System32 only, not from the folder of a portable copy.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 }
 
 // Emit the integer-ID subset of Win32 .res directly, so a build requires

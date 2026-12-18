@@ -183,7 +183,7 @@ pub fn group(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push_str(sep);
         }
         out.push(c);
@@ -330,10 +330,7 @@ impl Shell {
                 }
                 c
             }
-            "__APPDIR__" => match self.self_exe.rfind('\\') {
-                Some(i) => self.self_exe[..=i].to_string(),
-                None => return None,
-            },
+            "__APPDIR__" => self.self_exe[..=self.self_exe.rfind('\\')?].to_string(),
             _ => return None,
         })
     }
@@ -390,8 +387,14 @@ impl Shell {
 
     /// Phase 1: `%VAR%`, `%1`, `%*`, `%~dp0` — done when a line is read, before it is parsed.
     pub fn percent_expand(&self, line: &str) -> String {
+        self.expand_line(line).unwrap_or_default()
+    }
+
+    /// The same, or in a batch file the rest of the line from a `%~` that names no argument (`100%~ done`):
+    /// cmd refuses such a line, even when it is a remark.
+    pub fn expand_line(&self, line: &str) -> Result<String, String> {
         if !line.contains('%') {
-            return line.to_string();
+            return Ok(line.to_string());
         }
         let batch = self.batch.last();
         let cs: Vec<char> = line.chars().collect();
@@ -433,13 +436,14 @@ impl Shell {
                             i += 2 + used;
                             continue;
                         }
+                        return Err(cs[i..].iter().collect());
                     }
                     _ => {}
                 }
             }
             i += self.expand_ref(&cs[i..], batch.is_none(), &mut out);
         }
-        out
+        Ok(out)
     }
 
     /// `!VAR!`, when delayed expansion is on. `^!` is a literal exclamation mark.
@@ -479,7 +483,7 @@ impl Shell {
 
     /// `%i` and `%~nxi` for the FOR variables in scope.
     pub fn for_expand<'s>(&self, s: &'s str) -> Cow<'s, str> {
-        if self.for_vars.is_empty() || !s.contains('%') {
+        if self.for_vars.len() <= self.for_base || !s.contains('%') {
             return Cow::Borrowed(s);
         }
         let cs: Vec<char> = s.chars().collect();
@@ -553,6 +557,10 @@ impl Shell {
             };
         }
         let v = strip_quotes(value);
+        if v.is_empty() {
+            // an argument that was not given has no path, size or date: `if "%~f1"=="" goto usage`
+            return String::new();
+        }
         let (letters, search) = match mods.find('$') {
             Some(d) => (mods[..d].to_ascii_lowercase(), Some(mods[d + 1..].trim_end_matches(':').to_string())),
             None => (mods.to_ascii_lowercase(), None),
@@ -578,7 +586,7 @@ impl Shell {
                 return full;
             }
         } else {
-            full = if v.is_empty() { cwd() } else { true_case(&full_path(&v)) };
+            full = true_case(&full_path(&v));
             if v.trim_end_matches(' ').ends_with(['\\', '/']) && !full.ends_with('\\') {
                 full.push('\\');
             }
@@ -606,7 +614,7 @@ impl Shell {
         }
         if has('t') {
             if let Some(e) = &info {
-                let st = local_time(e.mtime);
+                let st = wall_time(e.mtime);
                 parts.push(format!("{} {}", date_string(&st), time_hm(&st)));
             }
         }

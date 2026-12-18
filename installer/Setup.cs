@@ -18,7 +18,6 @@ internal class SetupWindow
     readonly Button primary, cancel, remove;
     readonly CheckBox desktop, compat, profile, wt, account;
     bool second;
-    static bool maintenance;
     string wtPath=Install.FindWt();
     bool removing, busy, done;
 
@@ -79,6 +78,7 @@ internal class SetupWindow
             Text("Heading","Manage cmd-rs");
             Text("Intro","Update or repair the shell and choose which shortcuts to keep. Your history and settings stay in place.");
 
+            if(Install.NewerShell!=null)Text("Intro","cmd-rs "+Install.NewerShell+" is installed and newer than this Setup. Setup keeps it and only changes the options you choose.");
             remove.Visibility=Visibility.Visible;
             desktop.IsChecked=Install.Flag("Desktop");
             compat.IsChecked=Install.Flag("Compat",true);
@@ -172,7 +172,7 @@ internal class SetupWindow
         Status(removing?"Removing cmd-rs":"Setting up cmd-rs","Please keep this window open.",Install.Root);
         var worker = new Thread(delegate(){
             Exception error=null;
-            try {Install.Apply(removing,shortcut,cmd,terminal,launcher,use,maintenance);} catch(Exception e){error=e;}
+            try {Install.Apply(removing,shortcut,cmd,terminal,launcher,use);} catch(Exception e){error=e;}
             window.Dispatcher.BeginInvoke(new Action(delegate{
                 busy=false;
                 if(error!=null) {
@@ -209,28 +209,19 @@ internal class SetupWindow
     }
 
     [STAThread]
-    static int Main(string[] args)
+    internal static int Main(string[] args)
     {
-        maintenance=Array.IndexOf(args,"--maintenance")>=0;
         bool quiet=Array.IndexOf(args,"--quiet")>=0;
         bool uninstall=Array.IndexOf(args,"--uninstall")>=0;
         bool preview=args.Length==2 && args[0]=="--preview";
         try {
-            // Windows locks running executable images. Do maintenance from a
-            // private temporary copy so the installed copy can be replaced.
-            if(String.Equals(Install.App.Location,Install.Setup,StringComparison.OrdinalIgnoreCase)){
-                string temp=Path.Combine(Path.GetTempPath(),"cmd-rs-setup-"+Guid.NewGuid().ToString("N")+".exe");
-                File.Copy(Install.Setup,temp);
-                Process.Start(temp,(uninstall?"--uninstall ":"")+(quiet?"--quiet ":"")+
-                    (Array.IndexOf(args,"--terminal")>=0?"--terminal ":"")+(Array.IndexOf(args,"--desktop")>=0?"--desktop ":"")+"--maintenance");
-                return 0;
-            }
             using(var gate=new Mutex(false,@"Local\PhoenixxLabs.cmd-rs.Setup")) {
                 if(!gate.WaitOne(0))throw new IOException("Another instance of cmd-rs setup is already running.");
                 try {
+                    Install.RemoveOldCopies();
                     if(quiet) Install.Apply(uninstall,Array.IndexOf(args,"--desktop")>=0 || Install.Flag("Desktop"),
                         Install.Flag("Compat",true),Array.IndexOf(args,"--terminal")>=0 || Install.Flag("Terminal"),
-                        Install.Flag("Wt")?Install.FindWt():"",Install.Owns,maintenance);
+                        Install.Flag("Wt")?Install.FindWt():"",Install.Owns);
                     else {
                         var ui=new SetupWindow(uninstall);
                         if(preview)ui.Preview(args[1]);else ui.window.ShowDialog();
@@ -242,6 +233,6 @@ internal class SetupWindow
             if(quiet || preview) Console.Error.WriteLine(e);
             else MessageBox.Show(e.Message,"cmd-rs Setup",MessageBoxButton.OK,MessageBoxImage.Error);
             return 1;
-        }
+        } finally {Install.RemoveLeftover();}
     }
 }

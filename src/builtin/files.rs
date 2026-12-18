@@ -11,29 +11,28 @@ use std::ptr::{null, null_mut};
 
 pub const SYNTAX: &str = "The syntax of the command is incorrect.";
 
-fn has_wild(s: &str) -> bool {
+pub fn has_wild(s: &str) -> bool {
     s.contains(['*', '?'])
 }
 
-/// Operands for commands that take no switches: blanks, `,` `;` `=` separate; quotes group.
-pub fn words(sh: &Shell, s: &str) -> Vec<String> {
+/// The words of an argument list, without their quotes. `""` is a word too.
+fn words(sh: &Shell, s: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cur = String::new();
+    let mut cur: Option<String> = None;
     let mut inq = false;
     for c in s.chars() {
+        if !inq && is_delim(c) {
+            out.extend(cur.take());
+            continue;
+        }
+        let word = cur.get_or_insert_default();
         if c == '"' {
             inq = !inq;
-        } else if !inq && is_delim(c) {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
-            }
         } else {
-            cur.push(c);
+            word.push(c);
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
+    out.extend(cur);
     if sh.bridge {
         for p in &mut out {
             *p = crate::bridge::to_windows(p);
@@ -120,7 +119,7 @@ fn type_file(sh: &Shell, path: &str, header: bool) -> Result<(), u32> {
         if utf16 {
             carry.extend_from_slice(chunk);
             let even = carry.len() & !1;
-            let units: Vec<u16> = carry[..even].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = carry[..even].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             carry.drain(..even);
             io::write(stdout, &String::from_utf16_lossy(&units));
             continue;
@@ -148,7 +147,7 @@ fn type_file(sh: &Shell, path: &str, header: bool) -> Result<(), u32> {
 
 pub fn type_(sh: &mut Shell, args: &str) -> i32 {
     let ops = words(sh, args);
-    if ops.is_empty() {
+    if ops.is_empty() || (!sh.bridge && has_switch(args)) {
         errln(SYNTAX);
         return 1;
     }
@@ -156,6 +155,10 @@ pub fn type_(sh: &mut Shell, args: &str) -> i32 {
     let multi = ops.len() > 1 || ops.iter().any(|o| has_wild(o));
     let mut ret = 0;
     for op in &ops {
+        if op.is_empty() {
+            errln(&error_text(ERROR_PATH_NOT_FOUND));
+            return 1;
+        }
         if has_wild(op) {
             let files = expand_files(op);
             if files.is_empty() {
@@ -199,18 +202,15 @@ fn create_dirs(full: &str) -> Result<(), u32> {
     Err(code)
 }
 
+/// To cmd a slash outside quotes begins a switch, and MD and TYPE have none: `md a/b` is an error there.
+fn has_switch(args: &str) -> bool {
+    args.split('"').step_by(2).any(|outside| outside.contains('/'))
+}
+
 pub fn md(sh: &mut Shell, args: &str) -> i32 {
-    if !sh.bridge {
-        // to cmd a slash begins a switch, and MD has none: `md a/b` is an error there
-        let mut inq = false;
-        for c in args.chars() {
-            if c == '"' {
-                inq = !inq;
-            } else if c == '/' && !inq {
-                errln(SYNTAX);
-                return 1;
-            }
-        }
+    if !sh.bridge && has_switch(args) {
+        errln(SYNTAX);
+        return 1;
     }
     let mut ops = words(sh, args);
     if sh.bridge {
@@ -225,7 +225,17 @@ pub fn md(sh: &mut Shell, args: &str) -> i32 {
     sh.fs_touched = true;
     for op in &ops {
         let full = full_path(op);
-        let failed = if exists(&full) {
+        let wrong = match op.as_str() {
+            "" => Some(ERROR_INVALID_NAME),
+            _ if super::no_such_drive(&full) => Some(ERROR_INVALID_DRIVE),
+            _ if full.eq_ignore_ascii_case(r"\\.\nul") => continue, // always there, as far as MD is concerned
+            _ if full.starts_with(r"\\.\") => Some(ERROR_DIRECTORY), // CON and the other devices
+            _ => None,
+        };
+        let failed = if let Some(code) = wrong {
+            errln(&error_text(code));
+            true
+        } else if exists(&full) {
             errln(&format!("A subdirectory or file {op} already exists."));
             true
         } else if !sh.ext {
@@ -317,6 +327,12 @@ pub fn rd(sh: &mut Shell, args: &str) -> i32 {
     ret
 }
 
+/// What DIR and DEL say about a list of attributes (`/A:HS`) with something else in it.
+pub fn bad_attributes(spec: &str) -> Option<String> {
+    let at = spec.find(|c: char| !"drhsailovx-".contains(c))?;
+    Some(format!("Parameter format not correct - \"{}\".", &spec[at..]))
+}
+
 /// `/A` attribute filter: letters to require, `-letter` to exclude. (must-have bits, must-not bits)
 pub fn attr_filter(spec: &str) -> (u32, u32) {
     let (mut want, mut not) = (0u32, 0u32);
@@ -335,6 +351,8 @@ pub fn attr_filter(spec: &str) -> (u32, u32) {
             'i' => FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
             'l' => FILE_ATTRIBUTE_REPARSE_POINT,
             'o' => FILE_ATTRIBUTE_OFFLINE,
+            'v' => FILE_ATTRIBUTE_INTEGRITY_STREAM,
+            'x' => FILE_ATTRIBUTE_NO_SCRUB_DATA,
             _ => 0,
         };
         if neg {
@@ -409,17 +427,53 @@ fn del_in(dir: &str, mask: &str, o: &DelOpts) -> u32 {
     n
 }
 
+/// DEL's switches, read in order as cmd reads them. One `-` after the slash is passed over (`/-s` is `/s`,
+/// and `/-a` takes back an earlier `/a`). A switch with more after its letter is refused whole, as anything
+/// ignored here could widen what is deleted: `/sq` is neither `/s` nor `/q`, and deletes nothing.
+fn del_switches(a: &super::Args) -> Option<(DelOpts, bool)> {
+    let mut o = DelOpts { prompt: false, force: false, recurse: false, filter: None };
+    let mut quiet = false;
+    for raw in &a.raw {
+        let (dash, body) = raw.strip_prefix('-').map_or((false, raw.as_str()), |b| (true, b));
+        let letter = body.chars().next().map(|c| c.to_ascii_lowercase());
+        // only `/a` takes something after its letter, and not after a `-`
+        if matches!(letter, Some('p' | 'f' | 's' | 'q' | 'a')) && body.len() > 1 && (dash || letter != Some('a')) {
+            errln(&format!("Parameter format not correct - \"{body}\"."));
+            return None;
+        }
+        match letter {
+            Some('p') => o.prompt = true,
+            Some('f') => o.force = true,
+            Some('s') => o.recurse = true,
+            Some('q') => quiet = true,
+            Some('a') if dash => o.filter = None,
+            Some('a') => {
+                // A letter that names no attribute must stop the command: ignored, `del /a:z *` would delete everything.
+                let spec = body[1..].trim_start_matches(':').to_ascii_lowercase();
+                if let Some(message) = bad_attributes(&spec) {
+                    errln(&message);
+                    return None;
+                }
+                o.filter = Some(attr_filter(&spec));
+            }
+            _ => {
+                errln(&format!("Invalid switch - \"{body}\"."));
+                return None;
+            }
+        }
+    }
+    Some((o, quiet))
+}
+
 pub fn del(sh: &mut Shell, args: &str) -> i32 {
     let a = parse_args(sh, args, "pfsqa?");
-    if !check_switches(&a, "pfsqa?") {
+    let Some((o, quiet)) = del_switches(&a) else {
         return 1;
-    }
+    };
     if a.operands.is_empty() {
         errln(SYNTAX);
         return 1;
     }
-    let o = DelOpts { prompt: a.has("p"), force: a.has("f"), recurse: a.has("s"), filter: a.value('a').map(attr_filter) };
-    let quiet = a.has("q");
     let mut ret = 0;
     sh.fs_touched = true;
     for op in &a.operands {
@@ -484,14 +538,27 @@ pub fn ren(sh: &mut Shell, args: &str) -> i32 {
         errln(SYNTAX);
         return 1;
     }
-    let (src, dst) = (&a.operands[0], &a.operands[1]);
+    let (mut src, dst) = (a.operands[0].as_str(), &a.operands[1]);
+    if src.ends_with('\\') && is_dir(src) {
+        src = src.trim_end_matches('\\');
+    }
     let (dir, _) = split_dir(src);
+    // A folder is renamed when it is named in full. A wildcard is for files: `ren *.* *.bak` leaves the
+    // folders alone.
+    let wild = has_wild(src);
+    let mut folders = false;
     let names: Vec<String> = match Find::new(src) {
-        Ok(it) => it.filter(|e| !e.is_dots()).map(|e| e.name).collect(),
+        Ok(it) => it
+            .filter(|e| {
+                folders |= wild && e.is_dir() && !e.is_dots();
+                !e.is_dots() && !(wild && e.is_dir())
+            })
+            .map(|e| e.name)
+            .collect(),
         Err(_) => Vec::new(),
     };
     if names.is_empty() {
-        errln(&error_text(ERROR_FILE_NOT_FOUND));
+        errln(if folders { SYNTAX.to_string() } else { error_text(ERROR_FILE_NOT_FOUND) }.as_str());
         return 1;
     }
     sh.fs_touched = true;
@@ -509,8 +576,8 @@ pub fn ren(sh: &mut Shell, args: &str) -> i32 {
     ret
 }
 
-/// Should an existing destination be confirmed? `/-Y` asks, `/Y` does not; otherwise batch files and
-/// COPYCMD=/Y do not ask, the prompt does.
+/// Should an existing destination be confirmed? `/-Y` asks, `/Y` does not, on the command line or else in
+/// COPYCMD. Without either the prompt asks and a batch file does not.
 fn must_ask(sh: &Shell, a: &super::Args) -> bool {
     for switch in a.switches.iter().rev() {
         match switch.as_str() {
@@ -519,10 +586,11 @@ fn must_ask(sh: &Shell, a: &super::Args) -> bool {
             _ => {}
         }
     }
-    if sh.in_batch() {
-        return false;
+    let preset = get_env("COPYCMD").unwrap_or_default().to_ascii_lowercase();
+    match (preset.rfind("/y"), preset.rfind("/-y")) {
+        (None, None) => !sh.in_batch(),
+        (quiet, asks) => asks > quiet,
     }
-    !get_env("COPYCMD").is_some_and(|v| v.to_ascii_lowercase().contains("/y"))
 }
 
 pub fn mv(sh: &mut Shell, args: &str) -> i32 {
@@ -878,7 +946,7 @@ pub fn copy(sh: &mut Shell, args: &str) -> i32 {
         outln(SYNTAX);
         return 1;
     }
-    let switches = super::Args { switches: std::mem::take(&mut l.switches), operands: Vec::new() };
+    let switches = super::Args { raw: l.switches.clone(), switches: std::mem::take(&mut l.switches), operands: Vec::new() };
     let mut ask = must_ask(sh, &switches);
     let restartable = switches.has("z");
     sh.fs_touched = true;
@@ -1063,7 +1131,7 @@ pub fn copy(sh: &mut Shell, args: &str) -> i32 {
     ret
 }
 
-fn make_junction(link: &str, target: &str) -> Result<(), u32> {
+pub fn make_junction(link: &str, target: &str) -> Result<(), u32> {
     let target_full = full_path(target);
     unsafe {
         if CreateDirectoryW(w(link).as_ptr(), null()) == 0 {
@@ -1116,7 +1184,9 @@ pub fn mklink(sh: &mut Shell, args: &str) -> i32 {
         return 1;
     }
     if a.operands.len() != 2 {
-        errln(SYNTAX);
+        if !args.trim().is_empty() {
+            errln(SYNTAX);
+        }
         if a.operands.len() < 2 {
             // with too little to go on, cmd adds the command's help, on standard error
             if let Some(c) = super::TABLE.iter().find(|c| c.name == "mklink") {
@@ -1127,12 +1197,13 @@ pub fn mklink(sh: &mut Shell, args: &str) -> i32 {
     }
     let (link, target) = (strip_quotes(&a.operands[0]), strip_quotes(&a.operands[1]));
     sh.fs_touched = true;
-    let (kind, r) = if a.has("h") {
+    let last = a.switches.iter().rev().find(|s| ["h", "j"].contains(&s.as_str())).map_or("", |s| s.as_str());
+    let (kind, r) = if last == "h" {
         (
             "Hardlink",
             if unsafe { CreateHardLinkW(w(&link).as_ptr(), w(&target).as_ptr(), null_mut()) } == 0 { Err(last_error()) } else { Ok(()) },
         )
-    } else if a.has("j") {
+    } else if last == "j" {
         ("Junction", make_junction(&link, &target))
     } else {
         // 2 = allowed without elevation when Developer Mode is on

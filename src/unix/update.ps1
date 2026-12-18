@@ -34,6 +34,30 @@ function Read-Release {
     }
 }
 
+# Use .NET directly. Get-FileHash is missing when another PowerShell's modules come first.
+function Get-Digest($path) {
+    $hasher = New-Object Security.Cryptography.SHA256CryptoServiceProvider
+    $stream = [IO.File]::OpenRead($path)
+    try { return [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
+    finally { $stream.Dispose(); $hasher.Dispose() }
+}
+
+# Windows removes the empty lock file when its owner exits, even if it is killed.
+# Only a power cut leaves one behind, and then nobody holds it open.
+function Open-Lock($path) {
+    $info = New-Object IO.FileInfo $path
+    if ([IO.Directory]::Exists($path) -or
+        ($info.Exists -and ($info.Length -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)))) {
+        throw "Move $path away before updating. It was not made by cmd-rs."
+    }
+    try {
+        return [IO.FileStream]::new($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write,
+            [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    } catch [IO.IOException] {
+        throw "Another update of this executable is running. ($($_.Exception.InnerException.Message))"
+    }
+}
+
 function Test-Image($path, $expected) {
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $path
@@ -106,10 +130,8 @@ try {
         return
     }
 
-    # Keep the directory, staging file and backup on one volume. The lock is
-    # released by Windows even when the updating process is interrupted.
-    $lock = [IO.FileStream]::new("$exe.update-lock", [IO.FileMode]::CreateNew,
-        [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    # Keep the directory, staging file and backup on one volume.
+    $lock = Open-Lock "$exe.update-lock"
     Test-Image $exe "cmd-rs $current $cpu"
     $stage = [IO.Path]::Combine($parent, '.cmd-rs-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($stage)
@@ -130,14 +152,14 @@ try {
         if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
         Invoke-WebRequest "$cdn/$next/$name" -UseBasicParsing -OutFile $file -TimeoutSec 120 -MaximumRedirection 0
     }
-    if ((Get-Item -LiteralPath $file).Length -ne $assets[0].size -or
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $assets[0].digest.Substring(7)) {
+    if ((New-Object IO.FileInfo $file).Length -ne $assets[0].size -or
+        (Get-Digest $file) -ne $assets[0].digest.Substring(7)) {
         throw 'Release integrity check failed.'
     }
     Test-Image $file "cmd-rs $next $cpu"
     $backup = "$exe.previous-$current"
     if ([IO.File]::Exists($backup)) {
-        if ((Get-FileHash -LiteralPath $backup).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
+        if ((Get-Digest $backup) -ne (Get-Digest $exe)) {
             throw "A different prior backup exists. Move $backup to a safe location before updating."
         }
         $backup += '-' + [guid]::NewGuid().ToString('N')
@@ -146,7 +168,7 @@ try {
     # rollback copy before publishing, while failure can still leave it intact.
     $restore = [IO.Path]::Combine($stage, 'rollback.exe')
     [IO.File]::Copy($exe, $restore)
-    if ((Get-FileHash -LiteralPath $restore).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
+    if ((Get-Digest $restore) -ne (Get-Digest $exe)) {
         throw 'Unable to verify rollback copy.'
     }
     try {
@@ -164,6 +186,13 @@ try {
         }
         throw
     }
+    # Windows Settings shows the version Setup wrote. Keep it true for that copy only.
+    try {
+        $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoenixxLabs.cmd-rs'
+        if ("$((Get-ItemProperty -LiteralPath $entry).InstallLocation)\cmd-rs.exe" -eq $exe) {
+            Set-ItemProperty -LiteralPath $entry -Name DisplayVersion -Value "$next"
+        }
+    } catch {}
     "Installed cmd-rs $next. Open a new shell to use it. This session stays open."
     "Backup: $backup"
 } catch {

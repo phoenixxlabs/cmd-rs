@@ -12,7 +12,7 @@ flags, in square brackets: p = paths (backslashes count as slashes), s = sort th
   e = compare the exit code only, o = ignore the exit code, t = ignore blanks at line ends,
   x = a difference that is known and meant (the comment above the line says why)
 """
-import glob, os, shutil, subprocess, sys
+import glob, os, shutil, stat, subprocess, sys
 
 sys.stdout.reconfigure(encoding="utf-8")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,8 +55,15 @@ END {
 """
 
 
+def writable(remove, path, _):
+    """A case may leave a file read-only behind."""
+    os.chmod(path, stat.S_IWRITE)
+    remove(path)
+
+
 def fixture(d):
-    shutil.rmtree(d, ignore_errors=True)
+    if os.path.lexists(d):
+        shutil.rmtree(d, onerror=writable)
     os.makedirs(os.path.join(d, "sub", "deep"))
     def put(name, data):
         with open(os.path.join(d, name), "wb") as f:

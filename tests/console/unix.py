@@ -56,8 +56,8 @@ expect('tab-argument', ['wc -l alp\t\r'], ['wc -l alpha.txt', '3 alpha.txt'], se
 
 # the rest of the family, once each
 expect('which', ['which grep ls cmd\r'], ['grep: shell built-in command', 'ls: shell built-in command', '\\system32\\cmd.exe'], setup=U)
-expect('man', ['man tail\r'], ['Usage: tail [-n lines]'], setup=U)
-expect('help-switch', ['cut --help\r'], ['Usage: cut -f list'], setup=U)
+expect('man', ['man tail\r'], ['Usage:', 'tail [-n lines]'], setup=U)
+expect('help-switch', ['cut --help\r'], ['Usage:', 'cut -f list'], setup=U)
 expect('env-run', ['env GREETING=hello cmd /c echo %GREETING%-there\r', 'echo [%GREETING%]\r'], ['hello-there', '[%GREETING%]'], setup=U)
 expect('export-path-list', ['export T_PATH=/mnt/c/tools:~/bin\r', 'echo %T_PATH%\r'], ['C:\\tools;' + os.environ['USERPROFILE'] + '\\bin'], setup=U)
 expect('xargs', ['echo alpine.txt | xargs cat\r'], ['second'], setup=U)
@@ -84,7 +84,8 @@ expect('tab-awk', ['aw\t "{print 7}" alpine.txt\r'], ['awk "{print 7}"', '\n7\n'
 
 # the start-up file: aliases that outlive the window (the home folder is a test one)
 import tempfile
-HOME = tempfile.mkdtemp(prefix='cmdrs-home-')
+os.makedirs(WORK, exist_ok=True)
+HOME = tempfile.mkdtemp(prefix='home-', dir=WORK)  # goes away with it
 open(os.path.join(HOME, '.cmdrsrc'), 'w').write("# mine\nalias gs='echo from-startup'\n")
 expect('startup-file', ['gs\r'], ['from-startup'], switches='', setup=U, env={'USERPROFILE': HOME})
 expect('startup-file-skipped', ['gs\r'], ["'gs' is not recognized"], switches='/d', setup=U, env={'USERPROFILE': HOME})

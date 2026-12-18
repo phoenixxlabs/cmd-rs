@@ -19,6 +19,23 @@ for file sizes and dates, or `stat filename` for the full metadata.
   as `grep --color=always` still requests colour. External programs control
   their own formatting.
 
+## Editing keys
+
+The enhanced prompt reads its own keys. These work besides the usual arrows,
+Home, End, Delete and Backspace:
+
+| Keys | Effect |
+| --- | --- |
+| Ctrl+Left, Ctrl+Right, Alt+B, Alt+F | Move by word. Ctrl+Right at the end takes one word of a suggestion. |
+| Alt+D, Ctrl+Backspace | Delete the next or previous word. |
+| Ctrl+Home, Ctrl+End | Cut the line before or after the cursor. Ctrl+Y puts the last cut back. |
+| Ctrl+Z, Ctrl+_ | Undo. |
+| Alt+. | Insert the last word of the previous line. |
+| Up, Down, PageUp, PageDown | Previous, next, oldest and newest history line. |
+| Ctrl+R | Search history, in any case. |
+| F7 | List history. PageUp, PageDown, Home and End scroll it. |
+| Ctrl+V | Paste. With several lines, each waits at a prompt for Enter. |
+
 ## Find large files
 
 Run `largest help`, `largest -h`, `largest -help`, `largest --help` or `largest /?` for usage.
@@ -197,6 +214,57 @@ Windows CMD by its full path. Close the session to return to your normal environ
 Set `CMDRS_BRIDGE=0` for compatibility mode with Unix fallback disabled.
 An executable named `cmd.exe` starts in compatibility mode by default.
 Use `CMDRS_BRIDGE=2` if you also want enhanced path handling in batch files.
+
+## Startup file
+
+An enhanced interactive window runs the commands in `%USERPROFILE%\.cmdrsrc`
+before its first prompt, one per line. Blank lines and lines that start with `#`
+are skipped. `/d`, `/c`, `/k` and compatibility mode skip the file. Text in
+`.cmdrs_motd` is shown under the welcome and is never run. An empty `.hushlogin`
+hides the welcome. See [files used by cmd-rs](FILE-FORMATS.md).
+
+## Unix-style names and quotes
+
+At the prompt, Unix commands expand wildcards themselves. A quoted part is taken
+as it is: `"my dir"/*.txt` expands only `*.txt`, and `"my dir\"` keeps its
+backslash. A word that matches nothing is passed on as typed. Braces expand
+too, as in `cp notes.{txt,bak}`.
+
+## Where cmd-rs differs from Windows CMD
+
+Batch files are compared with Windows CMD output byte for byte. These
+differences are intended:
+
+- `del ""` is refused. Windows CMD offers to delete everything in the folder.
+- `type notes.txt:stream` shows an alternate data stream. Windows CMD refuses it.
+- Lines may grow longer than 8191 characters when variables are replaced.
+  Windows CMD stops the batch file.
+- Batch files may start with a UTF-8 byte order mark.
+- CALL can go some three times deeper before it is taken for endless recursion.
+- The help texts, including those MKLINK and COLOR print after a mistake, are cmd-rs's own.
+
+Unix commands, path translation and the enhanced prompt are for typing. Batch
+files get none of them unless you set `CMDRS_BRIDGE=2`.
+
+## Ember desktop
+
+A console opened by the Ember desktop has `EMBER_SUITE=1` set. At its prompt and
+after `cmd-rs.exe /c`, `notepad`, `explorer`, `control`, `wt` and `cmd` then start
+the Ember application of the same purpose. So do `start` with a folder, a document
+or an `ms-settings:` address. The desktop passes on where its applications are:
+
+| Variable | Application |
+| --- | --- |
+| `EMBER_NOTEPAD_RS` | `notepad-rs.exe`, for text and source files |
+| `DESKTOP_RS_FILE_MANAGER` | `explorer-rs.exe`, for folders and previews |
+| `EMBER_SETTINGS` | `EmberSettings.exe` |
+| `EMBER_WT_RS` | `wt.exe` |
+| `EMBER_CMD_RS` | `cmd-rs.exe` |
+
+Each must be a full path to an existing file of that name. Without one, the
+name goes to Windows as usual. A full path such as `C:\Windows\notepad.exe`
+always starts that program. Batch files are never redirected, and neither is
+anything in compatibility mode. Clear `EMBER_SUITE` to turn this off.
 
 ## Updates
 

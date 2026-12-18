@@ -21,6 +21,7 @@ def exercise(installer, old, release, shell):
         shutil.copyfile(release, src)
         shutil.copyfile(installer, root / "install.cmd")
         env = dict(os.environ, LOCALAPPDATA=str(app), CMDRS_BRIDGE="0", ComSpec=str(shell))
+        env.pop("NODEFAULTCURRENTDIRECTORYINEXEPATH", None)  # some hosts set this, and install.cmd is a bare name
         (root / "wait.cmd").write_bytes(
             b"@echo off\r\necho waiting>ready.txt\r\nset /p answer=\r\necho [%answer%]\r\nexit /b 23\r\n"
         )

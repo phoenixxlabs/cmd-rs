@@ -10,6 +10,7 @@
 | Windows commands | [builtin](../src/builtin) | File operations, DIR, START, SET, prompts and help |
 | Interactive editing | [edit.rs](../src/edit.rs), [complete.rs](../src/complete.rs), [dress.rs](../src/dress.rs) | Key handling, completion, history and prompt rendering |
 | Extra commands | [bridge.rs](../src/bridge.rs), [unix](../src/unix) | Path translation and Unix-style commands |
+| Ember desktop | [ember.rs](../src/ember.rs) | Which names and documents go to the desktop's own applications |
 | Updates | [maintenance.rs](../src/unix/maintenance.rs), [update.ps1](../src/unix/update.ps1) | Provider checks and explicit release installation |
 | Platform | [win.rs](../src/win.rs), [io.rs](../src/io.rs) | Windows API declarations, handles, consoles and byte streams |
 

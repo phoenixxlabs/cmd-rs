@@ -37,6 +37,10 @@ pub fn set(sh: &mut Shell, args: &str) -> i32 {
     } else {
         (false, a)
     };
+    if !prompted && a.starts_with('/') {
+        errln(super::files::SYNTAX); // no such switch
+        return 1;
+    }
     // set "name=value": the quotes are not part of it, and anything after the last quote is ignored
     let text = match a.strip_prefix('"') {
         Some(body) => match body.rfind('"') {
@@ -194,7 +198,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, i32> {
                     toks.push(Tok::Op(op));
                     i += op.len();
                 }
-                None => return Err(MISSING_OPERAND),
+                None => return Err(if toks.is_empty() { MISSING_OPERAND } else { MISSING_OPERATOR }),
             }
             continue;
         }
@@ -360,12 +364,16 @@ fn evaluate(sh: &Shell, expr: &str) -> Result<i32, i32> {
     let mut c = Calc { toks, i: 0, sh };
     let v = c.sequence()?;
     if c.i < c.toks.len() {
-        return Err(if c.toks[c.i] == Tok::Op(")") { UNBALANCED } else { MISSING_OPERATOR });
+        return Err(MISSING_OPERATOR);
     }
     Ok(v)
 }
 
 fn arith(sh: &mut Shell, expr: &str) -> i32 {
+    if expr.trim().is_empty() {
+        errln(super::files::SYNTAX);
+        return 1;
+    }
     match evaluate(sh, expr) {
         Ok(v) => {
             // typed at the prompt, the result is shown; in a batch file it is not

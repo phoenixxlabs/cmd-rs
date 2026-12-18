@@ -3,7 +3,7 @@
     from conpty import session
     screen = session('cmd.exe /d', [('echo hi\r', 0.3), ...], cwd, env)
 """
-import ctypes, ctypes.wintypes as w, os, sys, time, threading, re
+import ctypes, ctypes.wintypes as w, os, sys, time, threading, re, unicodedata
 
 k = ctypes.WinDLL('kernel32', use_last_error=True)
 HPCON = ctypes.c_void_p
@@ -26,9 +26,20 @@ class PROCESS_INFORMATION(ctypes.Structure):
     _fields_ = [('hProcess', w.HANDLE), ('hThread', w.HANDLE), ('dwProcessId', w.DWORD), ('dwThreadId', w.DWORD)]
 
 k.CreatePipe.argtypes = [ctypes.POINTER(w.HANDLE), ctypes.POINTER(w.HANDLE), ctypes.c_void_p, w.DWORD]
-k.CreatePseudoConsole.argtypes = [COORD, w.HANDLE, w.HANDLE, w.DWORD, ctypes.POINTER(HPCON)]
-k.CreatePseudoConsole.restype = ctypes.c_long
-k.ClosePseudoConsole.argtypes = [HPCON]
+# The console of the system, or the newer one a terminal brings along (they count cells differently):
+#     CONPTY_DLL=path\\to\\conpty.dll, with OpenConsole.exe beside it
+DESKTOP = None  # 'station\\desktop' to start the program in; None: where this one runs
+JOINS = bool(os.environ.get('CONPTY_DLL'))  # the newer one keeps a letter and its accent in one cell
+if JOINS:
+    own = ctypes.WinDLL(os.environ['CONPTY_DLL'])
+    create_pty, close_pty, resize_pty = own.ConptyCreatePseudoConsole, own.ConptyClosePseudoConsole, own.ConptyResizePseudoConsole
+else:
+    create_pty, close_pty, resize_pty = k.CreatePseudoConsole, k.ClosePseudoConsole, k.ResizePseudoConsole
+create_pty.argtypes = [COORD, w.HANDLE, w.HANDLE, w.DWORD, ctypes.POINTER(HPCON)]
+create_pty.restype = ctypes.c_long
+close_pty.argtypes = [HPCON]
+close_pty.restype = None
+resize_pty.argtypes = [HPCON, COORD]
 k.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.POINTER(SIZE_T)]
 k.UpdateProcThreadAttribute.argtypes = [ctypes.c_void_p, w.DWORD, SIZE_T, ctypes.c_void_p, SIZE_T, ctypes.c_void_p, ctypes.c_void_p]
 k.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, w.BOOL, w.DWORD, ctypes.c_void_p, w.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(PROCESS_INFORMATION)]
@@ -51,11 +62,27 @@ class Screen:
         self.g = [[' '] * COLS for _ in range(ROWS)]
         self.x = self.y = 0
         self.title = ''
-        self.wrap = False
+        self.wrap = self.glue = self.flag = False
     def put(self, ch):
-        if self.wrap:
+        # cells are counted as the console counts them, or what follows a wide character lands in the wrong place
+        flag = '\U0001f1e6' <= ch <= '\U0001f1ff'
+        joined = JOINS and (unicodedata.category(ch) in ('Mn', 'Me', 'Cf') or self.glue or '\U0001f3fb' <= ch <= '\U0001f3ff'
+                            or (flag and self.flag))
+        self.glue = ch == '\u200d'
+        self.flag = flag and not joined
+        if joined:
+            row, x = self.g[self.y], self.x - (0 if self.wrap else 1)
+            while x > 0 and row[x] == '': x -= 1
+            row[x] += ch
+            if ch == '\ufe0f' and x == self.x - 1: self.put_cell('')  # asked for as an emoji: two cells
+            return
+        wide = flag or unicodedata.east_asian_width(ch) in 'WF'
+        if self.wrap or (wide and self.x == COLS - 1):
             self.x = 0; self.down(); self.wrap = False
-        self.g[self.y][self.x] = ch
+        self.put_cell(ch)
+        if wide: self.put_cell('')
+    def put_cell(self, part):
+        self.g[self.y][self.x] = part
         if self.x == COLS - 1: self.wrap = True
         else: self.x += 1
     def down(self):
@@ -120,20 +147,20 @@ class Screen:
         while lines and not lines[-1]: lines.pop()
         return '\n'.join(lines)
 
-def session(cmdline, steps, cwd, env, settle=0.25, raw=False, end='exit\r', probe=None):
+def session(cmdline, steps, cwd, env, settle=0.25, raw=False, end='exit\r', probe=None, patience=4000):
     """steps: list of text to type (or (text, wait_seconds)). Returns (screen text, exit code, title, cursor)."""
     in_r, in_w, out_r, out_w = w.HANDLE(), w.HANDLE(), w.HANDLE(), w.HANDLE()
     assert k.CreatePipe(ctypes.byref(in_r), ctypes.byref(in_w), None, 0)
     assert k.CreatePipe(ctypes.byref(out_r), ctypes.byref(out_w), None, 0)
     hpc = HPCON()
-    hr = k.CreatePseudoConsole(COORD(COLS, ROWS), in_r, out_w, 0, ctypes.byref(hpc))
+    hr = create_pty(COORD(COLS, ROWS), in_r, out_w, 0, ctypes.byref(hpc))
     assert hr == 0, hex(hr & 0xffffffff)
     size = SIZE_T(0)
     k.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
     attrs = ctypes.create_string_buffer(size.value)
     assert k.InitializeProcThreadAttributeList(attrs, 1, 0, ctypes.byref(size))
     assert k.UpdateProcThreadAttribute(attrs, 0, 0x00020016, hpc, ctypes.sizeof(HPCON), None, None)
-    si = STARTUPINFOEXW(); si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW); si.lpAttributeList = ctypes.addressof(attrs)
+    si = STARTUPINFOEXW(); si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW); si.StartupInfo.lpDesktop = DESKTOP; si.lpAttributeList = ctypes.addressof(attrs)
     si.StartupInfo.dwFlags = 0x100  # STARTF_USESTDHANDLES with null handles: take the pseudo-console's, not ours
     pi = PROCESS_INFORMATION()
     block = ''.join(f'{a}={b}\0' for a, b in sorted(env.items(), key=lambda kv: kv[0].upper())) + '\0'
@@ -159,8 +186,7 @@ def session(cmdline, steps, cwd, env, settle=0.25, raw=False, end='exit\r', prob
     for st in steps:
         text, wait = st if isinstance(st, tuple) else (st, 0)
         if text is None:  # resize between the prompt and first key
-            k.ResizePseudoConsole.argtypes = [HPCON, COORD]
-            assert k.ResizePseudoConsole(hpc, COORD(wait, ROWS)) == 0
+            assert resize_pty(hpc, COORD(wait, ROWS)) == 0
             time.sleep(0.2)
             continue
         send(text); last[0] = time.time()
@@ -171,12 +197,12 @@ def session(cmdline, steps, cwd, env, settle=0.25, raw=False, end='exit\r', prob
     if end:
         send(end)
     code = w.DWORD(259)
-    if k.WaitForSingleObject(pi.hProcess, 4000) != 0:
+    if k.WaitForSingleObject(pi.hProcess, patience) != 0:
         k.TerminateProcess(pi.hProcess, 777)
         k.WaitForSingleObject(pi.hProcess, 2000)
     k.GetExitCodeProcess(pi.hProcess, ctypes.byref(code))
     time.sleep(0.3)
-    k.ClosePseudoConsole(hpc)
+    close_pty(hpc)
     t.join(3)
     for h in (in_w, out_r, pi.hProcess, pi.hThread): k.CloseHandle(h)
     data = b''.join(chunks).decode('utf-8', 'replace')

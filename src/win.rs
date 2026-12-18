@@ -34,6 +34,8 @@ pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 pub const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
 pub const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
 pub const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x2000;
+pub const FILE_ATTRIBUTE_INTEGRITY_STREAM: u32 = 0x8000;
+pub const FILE_ATTRIBUTE_NO_SCRUB_DATA: u32 = 0x2_0000;
 pub const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
 pub const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -57,6 +59,7 @@ pub const ERROR_NOT_READY: u32 = 21;
 pub const ERROR_SHARING_VIOLATION: u32 = 32;
 pub const ERROR_FILE_EXISTS: u32 = 80;
 pub const ERROR_INVALID_PARAMETER: u32 = 87;
+pub const ERROR_HANDLE_EOF: u32 = 38;
 pub const ERROR_BROKEN_PIPE: u32 = 109;
 pub const ERROR_INVALID_NAME: u32 = 123;
 pub const ERROR_DIR_NOT_EMPTY: u32 = 145;
@@ -397,6 +400,14 @@ extern "system" {
     pub fn RemoveDirectoryW(name: *const u16) -> BOOL;
     pub fn DeleteFileW(name: *const u16) -> BOOL;
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL;
+    pub fn ReplaceFileW(
+        replaced: *const u16,
+        replacement: *const u16,
+        backup: *const u16,
+        flags: u32,
+        exclude: *mut c_void,
+        reserved: *mut c_void,
+    ) -> BOOL;
     pub fn CopyFileW(from: *const u16, to: *const u16, fail_if_exists: BOOL) -> BOOL;
     pub fn CopyFileExW(
         from: *const u16,
@@ -448,6 +459,7 @@ extern "system" {
     pub fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) -> BOOL;
     pub fn SetFileTime(h: HANDLE, c: *const FILETIME, a: *const FILETIME, w: *const FILETIME) -> BOOL;
 
+    pub fn FileTimeToLocalFileTime(ft: *const FILETIME, local: *mut FILETIME) -> BOOL;
     pub fn FileTimeToSystemTime(ft: *const FILETIME, st: *mut SYSTEMTIME) -> BOOL;
     pub fn SystemTimeToTzSpecificLocalTime(tz: *const c_void, utc: *const SYSTEMTIME, local: *mut SYSTEMTIME) -> BOOL;
     pub fn GetLocalTime(st: *mut SYSTEMTIME);
@@ -517,7 +529,6 @@ extern "system" {
     pub fn QueryPerformanceCounter(v: *mut i64) -> BOOL;
     pub fn lstrcmpW(a: *const u16, b: *const u16) -> i32;
     pub fn lstrcmpiW(a: *const u16, b: *const u16) -> i32;
-    pub fn LoadLibraryW(name: *const u16) -> HANDLE;
     pub fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
     pub fn GetThreadPreferredUILanguages(flags: u32, count: *mut u32, names: *mut u16, size: *mut u32) -> BOOL;
     pub fn LoadLibraryExW(name: *const u16, file: HANDLE, flags: u32) -> HANDLE;
@@ -794,6 +805,45 @@ pub fn stat(p: &str) -> Option<Entry> {
     })
 }
 
+thread_local! {
+    static STACK_TOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Call this first on the thread that runs commands; `stack_used` measures from here.
+pub fn mark_stack() {
+    let here = 0u8;
+    STACK_TOP.set(std::hint::black_box(&here) as *const u8 as usize);
+}
+
+/// The stack in use on this thread, in bytes; 0 when it was not marked.
+pub fn stack_used() -> usize {
+    let here = 0u8;
+    STACK_TOP.get().saturating_sub(std::hint::black_box(&here) as *const u8 as usize)
+}
+
+/// The reparse tag of a file or folder that is a reparse point, as its folder lists it.
+pub fn reparse_tag(path: &str) -> Option<u32> {
+    let mut d: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    let h = unsafe { FindFirstFileW(w(path).as_ptr(), &mut d) };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    unsafe { FindClose(h) };
+    (d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(d.dwReserved0)
+}
+
+/// A UTC file time as DIR and `%~t` show it: with the offset from UTC that is in force now, whatever the
+/// clocks said on that date.
+pub fn wall_time(ft: u64) -> SYSTEMTIME {
+    let mut local = FILETIME::default();
+    let mut st = SYSTEMTIME::default();
+    unsafe {
+        FileTimeToLocalFileTime(&FILETIME::from_u64(ft), &mut local);
+        FileTimeToSystemTime(&local, &mut st);
+    }
+    st
+}
+
 /// A UTC file time as local wall-clock time, with the daylight-saving rule of that date.
 pub fn local_time(ft: u64) -> SYSTEMTIME {
     let f = FILETIME::from_u64(ft);
@@ -869,7 +919,8 @@ pub fn reg_dword(root: isize, key: &str, value: &str) -> Option<u32> {
 /// Look a function up in a DLL that is only loaded when first needed.
 pub fn lazy_fn(dll: &str, name: &[u8]) -> *const c_void {
     unsafe {
-        let h = LoadLibraryW(w(dll).as_ptr());
+        // LOAD_LIBRARY_SEARCH_SYSTEM32. Never a DLL that lies beside the executable.
+        let h = LoadLibraryExW(w(dll).as_ptr(), 0, 0x800);
         if h == 0 {
             return null();
         }

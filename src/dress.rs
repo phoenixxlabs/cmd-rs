@@ -21,7 +21,8 @@ pub fn home_file(name: &str) -> Option<String> {
     home().map(|h| format!("{}\\{name}", h.trim_end_matches('\\')))
 }
 
-/// A path with the user's own folder written `~`.
+/// A path with the user's own folder written `~`, and without characters that would move the terminal (a
+/// folder may have those of 128 to 159 in its name, and some disks take them all).
 fn short(path: &str) -> String {
     if let Some(h) = home() {
         let h = h.trim_end_matches('\\');
@@ -30,10 +31,91 @@ fn short(path: &str) -> String {
             && path[..h.len()].eq_ignore_ascii_case(h)
             && (path.len() == h.len() || path.as_bytes()[h.len()] == b'\\')
         {
-            return format!("~{}", &path[h.len()..]);
+            return crate::terminal::safe(&format!("~{}", &path[h.len()..]));
         }
     }
-    path.to_string()
+    crate::terminal::safe(path)
+}
+
+/// The folder a `gitdir:` file sends to, or None where it leads off this machine. Anyone can write that file
+/// (it comes along in an archive or on a stick), and a prompt must not reach for `\\server` because of it:
+/// Windows would sign in there.
+fn git_folder(at: &str, to: &str) -> Option<String> {
+    let to = to.replace('/', "\\");
+    let (drive, rest) = match to.as_bytes() {
+        [d, b':', b'\\', ..] if d.is_ascii_alphabetic() => to.split_at(2),
+        _ => ("", to.as_str()),
+    };
+    if rest.is_empty() || rest.starts_with("\\\\") || rest.contains([':', '?', '*', '"', '<', '>', '|']) || rest.contains(char::is_control)
+    {
+        return None;
+    }
+    if !drive.is_empty() {
+        // 4: a drive letter given to a share. The drive the user is on is one they chose.
+        let same = at.get(..2).is_some_and(|d| d.eq_ignore_ascii_case(drive));
+        if !same && unsafe { GetDriveTypeW(w(&format!("{drive}\\")).as_ptr()) } == 4 {
+            return None;
+        }
+        return Some(to);
+    }
+    Some(if rest.starts_with('\\') { format!("{}{to}", at.get(..2)?) } else { format!("{at}\\{to}") })
+}
+
+/// Whether no link on the way to `path` leads off this machine. `known`: how much of it the user is in already.
+fn stays_here(path: &str, known: usize, depth: usize) -> bool {
+    let mut end = known;
+    loop {
+        end = match path[(end + 1).min(path.len())..].find('\\') {
+            Some(k) => end + 1 + k,
+            None => path.len(),
+        };
+        let part = &path[..end];
+        let attr = unsafe { GetFileAttributesW(w(part).as_ptr()) };
+        if attr == u32::MAX {
+            return false;
+        }
+        if attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            // reading where a link leads does not go there
+            if let Ok(to) = std::fs::read_link(part) {
+                let to = to.to_string_lossy();
+                let to = to.strip_prefix("\\\\?\\").unwrap_or(&to);
+                let folder = part.rfind('\\').map_or("", |k| &part[..k]);
+                // (a disk mounted in a folder has no letter)
+                let disk = to.starts_with("Volume{");
+                if !disk && (depth == 0 || !git_folder(folder, to).is_some_and(|t| stays_here(&t, 2, depth - 1))) {
+                    return false;
+                }
+            }
+        }
+        if end == path.len() {
+            return true;
+        }
+    }
+}
+
+/// The first line of a small file git wrote.
+fn first_line(path: &str, known: usize) -> Option<String> {
+    use std::io::Read;
+    if !stays_here(path, known, 4) {
+        return None;
+    }
+    let mut start = Vec::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut start).ok()?;
+    Some(String::from_utf8_lossy(&start).lines().next()?.trim().to_string())
+}
+
+/// What HEAD says: the branch, or the start of a commit's number. Nothing that git would not write is shown:
+/// it has no control characters in a name, and one here would be for the terminal.
+fn head_name(line: &str) -> Option<String> {
+    let name = match line.strip_prefix("ref:") {
+        Some(name) => {
+            let name = name.trim();
+            name.strip_prefix("refs/heads/").or(name.strip_prefix("refs/")).unwrap_or(name)
+        }
+        None if line.len() >= 7 && line.bytes().all(|b| b.is_ascii_hexdigit()) => &line[..7],
+        None => return None,
+    };
+    (!name.is_empty() && crate::terminal::safe(name) == name).then(|| name.to_string())
 }
 
 /// The branch of the git repository a folder is in: looked for in `.git` here and in the folders above.
@@ -48,23 +130,12 @@ pub fn branch(dir: &str) -> Option<String> {
         let attr = unsafe { GetFileAttributesW(w(&dot).as_ptr()) };
         if attr != u32::MAX {
             // a folder, or (in a worktree or submodule) a file that says where the folder is
-            let head = if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
-                format!("{dot}\\HEAD")
-            } else {
-                let text = String::from_utf8_lossy(&io::read_file(&dot).ok()?).into_owned();
-                let to = text.trim().strip_prefix("gitdir:")?.trim().replace('/', "\\");
-                if to.contains(':') || to.starts_with('\\') {
-                    format!("{to}\\HEAD")
-                } else {
-                    format!("{at}\\{to}\\HEAD")
-                }
-            };
-            let text = String::from_utf8_lossy(&io::read_file(&head).ok()?).into_owned();
-            let text = text.trim();
-            return Some(match text.strip_prefix("ref: refs/heads/") {
-                Some(name) => name.to_string(),
-                None => text.chars().take(7).collect(),
-            });
+            if attr & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                return head_name(&first_line(&format!("{dot}\\HEAD"), at.len())?);
+            }
+            let folder = git_folder(at, first_line(&dot, at.len())?.strip_prefix("gitdir:")?.trim())?;
+            let inside = folder.get(..at.len()).is_some_and(|f| f == at);
+            return head_name(&first_line(&format!("{}\\HEAD", folder.trim_end_matches('\\')), if inside { at.len() } else { 2 })?);
         }
         at = &at[..at.rfind('\\')?];
         if at.len() < 2 {
@@ -76,7 +147,7 @@ pub fn branch(dir: &str) -> Option<String> {
 
 fn clock(st: &SYSTEMTIME, seconds: bool, twelve: bool) -> String {
     let hour = if twelve {
-        if st.wHour % 12 == 0 {
+        if st.wHour.is_multiple_of(12) {
             12
         } else {
             st.wHour % 12
@@ -187,7 +258,7 @@ pub fn prompt(sh: &Shell) -> Option<String> {
     let dir = short(&cwd());
     let branch = branch(&cwd()).map(|b| format!(" ({b})")).unwrap_or_default();
     let width = io::console_width();
-    let prefix = crate::complete::cells(&format!("{user}@{host}:{dir}{branch}"));
+    let prefix = crate::terminal::width(&format!("{user}@{host}:{dir}{branch}"));
     let br = if prefix + 2 + 20 > width { "\r\n" } else { "" };
     Some(if colour() {
         let mark = if sh.errorlevel == 0 { "" } else { "\x1b[31m" };
@@ -300,7 +371,7 @@ mod tests {
         assert_eq!(ps1("a\\\\b\\$ ", &sh), "a\\b$ ");
         assert_eq!(ps1("\\[\\e[1m\\]x\\[\\033[0m\\]", &sh), "\x1b[1mx\x1b[0m");
         assert_eq!(ps1("\\s-\\?", &sh), "cmd-rs-0");
-        assert!(ps1("\\w", &sh).len() > 0);
+        assert!(!ps1("\\w", &sh).is_empty());
         assert_eq!(ps1("\\q", &sh), "\\q");
     }
 
@@ -317,5 +388,39 @@ mod tests {
         // only that looking does not fail, wherever the tests are run
         let _ = branch(&cwd());
         assert_eq!(branch("\\\\server\\share\\x"), None);
+    }
+
+    #[test]
+    fn head_is_shown_only_as_git_writes_it() {
+        assert_eq!(head_name("ref: refs/heads/feature/x-1").as_deref(), Some("feature/x-1"));
+        assert_eq!(head_name("ref: refs/heads/tär").as_deref(), Some("tär"));
+        assert_eq!(head_name("0123456789abcdef0123456789abcdef01234567").as_deref(), Some("0123456"));
+        for bad in ["ref: refs/heads/a\x1b]0;T\x07", "ref: refs/heads/a\u{9b}31m", "\x1b[2J\x1b[31m", "ref: refs/heads/", "", "hello world"]
+        {
+            assert_eq!(head_name(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_git_folder_is_on_this_machine() {
+        let at = "C:\\work\\sub";
+        assert_eq!(git_folder(at, "../.git/modules/sub").as_deref(), Some("C:\\work\\sub\\..\\.git\\modules\\sub"));
+        assert_eq!(git_folder(at, "C:/repo/.git/worktrees/w").as_deref(), Some("C:\\repo\\.git\\worktrees\\w"));
+        assert_eq!(git_folder(at, "/repo/.git").as_deref(), Some("C:\\repo\\.git"));
+        for far in [
+            "//server/share/x",
+            "\\\\server\\share\\x",
+            "//?/C:/repo",
+            "//./pipe/x",
+            "\\??\\UNC\\server\\x",
+            "/\\server/x",
+            "C:repo",
+            "C://server/x",
+            "x:stream",
+            "a\x1b[2J",
+            "",
+        ] {
+            assert_eq!(git_folder(at, far), None, "{far:?}");
+        }
     }
 }

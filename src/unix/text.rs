@@ -5,13 +5,24 @@ use super::*;
 use std::cmp::Ordering;
 
 pub fn cat(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    // -u: nothing is held back for long in any case
+    let o = options!(
+        cmd,
+        tail,
+        &[],
+        Numbers::Flags,
+        "A show-all e E show-ends t T show-tabs v show-nonprinting n number b number-nonblank s squeeze-blank u"
+    );
     let all = o.any(&["A", "show-all"]);
     let (number, nonblank, squeeze) = (o.any(&["n", "number"]), o.any(&["b", "number-nonblank"]), o.any(&["s", "squeeze-blank"]));
-    let (ends, tabs) = (all || o.any(&["E", "show-ends"]), all || o.any(&["T", "show-tabs"]));
-    let plain = !(number || nonblank || squeeze || ends || tabs);
+    let (ends, tabs) = (all || o.any(&["E", "show-ends", "e"]), all || o.any(&["T", "show-tabs", "t"]));
+    let marks = all || o.any(&["v", "show-nonprinting", "e", "t"]);
+    let plain = !(number || nonblank || squeeze || ends || tabs || marks);
     let mut out = Out::new();
     let (mut r, mut n, mut blank) = (0, 0u64, false);
+    // a file may stop in the middle of a line, and the next one then goes on with it
+    let mut fresh = true;
+    let mut shown: Vec<u8> = Vec::new();
     for name in inputs(&o.args) {
         let mut src = source!(out, cmd, &name, out.console, r);
         if plain {
@@ -24,35 +35,36 @@ pub fn cat(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                     return r;
                 }
             }
+            ended(&mut out, cmd, &src, &mut r);
             continue;
         }
         while let Some(l) = src.line() {
-            let empty = l.body.is_empty();
+            let empty = fresh && l.body.is_empty();
             if squeeze && empty && blank {
                 continue;
             }
             blank = empty;
-            if (number && !nonblank) || (nonblank && !empty) {
+            if fresh && ((number && !nonblank) || (nonblank && !empty)) {
                 n += 1;
                 out.text(&format!("{n:6}\t"));
             }
-            if tabs {
-                for piece in l.body.split_inclusive(|&b| b == b'\t') {
-                    match piece.strip_suffix(b"\t") {
-                        Some(p) => {
-                            out.bytes(p);
-                            out.bytes(b"^I");
-                        }
-                        None => out.bytes(piece),
-                    }
-                }
+            if tabs || marks {
+                shown.clear();
+                visible(l.body, tabs, marks, &mut shown);
+                out.bytes(&shown);
             } else {
                 out.bytes(l.body);
             }
-            if ends {
+            // a carriage return before the line feed is something that does not show
+            let returns = (ends || marks) && l.eol == b"\r\n";
+            if returns {
+                out.bytes(b"^M");
+            }
+            if ends && !l.eol.is_empty() {
                 out.bytes(b"$");
             }
-            out.bytes(l.eol);
+            out.bytes(if returns { b"\n" } else { l.eol });
+            fresh = !l.eol.is_empty();
             if src.idle() {
                 out.flush();
             }
@@ -60,27 +72,87 @@ pub fn cat(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 return r;
             }
         }
+        ended(&mut out, cmd, &src, &mut r);
     }
     r
 }
 
+/// What `cat -v` and `-T` make of characters that do not show: ^A, M-a, ^I.
+fn visible(text: &[u8], tabs: bool, marks: bool, out: &mut Vec<u8>) {
+    for &b in text {
+        if b == b'\t' {
+            out.extend_from_slice(if tabs { b"^I" } else { b"\t" });
+            continue;
+        }
+        if !marks {
+            out.push(b);
+            continue;
+        }
+        if b >= 0x80 {
+            out.extend_from_slice(b"M-");
+        }
+        match b & 0x7F {
+            c @ 0..=0x1F => out.extend_from_slice(&[b'^', c + 64]),
+            0x7F => out.extend_from_slice(b"^?"),
+            c => out.push(c),
+        }
+    }
+}
+
 /// Where each line of `data` ends: just past its line feed, or at the end of the data.
-fn line_ends(data: &[u8]) -> Vec<usize> {
-    let mut v: Vec<usize> = data.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| i + 1).collect();
-    if data.last().is_some_and(|&b| b != b'\n') {
+fn line_ends(data: &[u8], ends: u8) -> Vec<usize> {
+    let mut v: Vec<usize> = data.iter().enumerate().filter(|(_, &b)| b == ends).map(|(i, _)| i + 1).collect();
+    if data.last().is_some_and(|&b| b != ends) {
         v.push(data.len());
     }
     v
 }
 
+/// `head -5c`, `tail -5f`, `tail +3`: how the first word was written before there was -n. It is turned into
+/// the options of today.
+fn old_count(args: &mut Vec<Arg>, tail: bool) {
+    let Some(first) = args.first().map(|a| a.text.clone()) else { return };
+    let plus = tail && first.starts_with('+') && args.len() <= 2;
+    if !plus && !first.starts_with('-') {
+        return;
+    }
+    let body = &first[1..];
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let mut letters = &body[digits..];
+    if digits == 0 || (!plus && letters.is_empty()) {
+        return;
+    }
+    let mut number = body[..digits].to_string();
+    let mut by_bytes = false;
+    // b, k and m are sizes, and so bytes
+    if let Some(unit) = letters.chars().next().filter(|c| matches!(c, 'b' | 'k' | 'm') && (!tail || *c == 'b')) {
+        number.push(if unit == 'b' { 'b' } else { unit.to_ascii_uppercase() });
+        (by_bytes, letters) = (true, &letters[1..]);
+    }
+    let mut new = Vec::new();
+    for c in letters.chars() {
+        match c {
+            'c' => by_bytes = true,
+            'l' => by_bytes = false,
+            'f' if tail => new.push(Arg::typed("-f")),
+            'q' | 'v' | 'z' if !tail => new.push(Arg::typed(&format!("-{c}"))),
+            _ => return,
+        }
+    }
+    let sign = if plus { "+" } else { "" };
+    new.push(Arg::typed(&format!("{}{sign}{number}", if by_bytes { "-c" } else { "-n" })));
+    args.splice(..1, new);
+}
+
 /// `-n` and `-c` of head and tail: (counting bytes, the sign typed, the number).
 fn count_option(cmd: &str, o: &Opts) -> Result<(bool, Option<char>, usize), i32> {
-    let by_bytes = o.val(&["c", "bytes"]);
-    let spec = by_bytes.or(o.val(&["n", "lines"])).unwrap_or("10").trim();
+    let (which, value) = o.last(&["c", "bytes", "n", "lines"]).unwrap_or(("n", Some("10")));
+    let by_bytes = matches!(which, "c" | "bytes");
+    let spec = value.unwrap_or_default().trim();
     let sign = spec.chars().next().filter(|c| matches!(c, '+' | '-'));
-    match size(spec.trim_start_matches(['-', '+'])) {
-        Some(n) => Ok((by_bytes.is_some(), sign, n as usize)),
-        None => Err(fail(cmd, &format!("invalid number of {}: '{spec}'", if by_bytes.is_some() { "bytes" } else { "lines" }))),
+    match count_usize(spec.strip_prefix(['-', '+']).unwrap_or(spec)) {
+        Some(n) => Ok((by_bytes, sign, n)),
+        None => Err(fail(cmd, &format!("invalid number of {}: '{spec}'", if by_bytes { "bytes" } else { "lines" }))),
     }
 }
 
@@ -90,27 +162,47 @@ fn header(out: &mut Out, first: &mut bool, name: &str) {
 }
 
 pub fn head(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["n", "c", "lines", "bytes"], Numbers::Count);
+    let mut args = split(tail);
+    old_count(&mut args, false);
+    let known = Some("q quiet silent v verbose z zero-terminated");
+    let o = match getopt(args, &["n", "c", "lines", "bytes"], Numbers::Count, known) {
+        Ok(o) => o,
+        Err(e) => return misused(cmd, &e),
+    };
     let (by_bytes, sign, count) = match count_option(cmd, &o) {
         Ok(v) => v,
         Err(code) => return code,
     };
+    let zero = o.any(&["z", "zero-terminated"]);
     let files = inputs(&o.args);
     let headers = (files.len() > 1 || o.any(&["v", "verbose"])) && !o.any(&["q", "quiet", "silent"]);
     let mut out = Out::new();
     let (mut r, mut first) = (0, true);
     for name in &files {
-        let mut src = source!(out, cmd, name, out.console, r);
+        // what is read here has an end, so it may be the file the output goes to
+        let mut src = match Source::open(name, out.console) {
+            Ok(s) => s.zero(zero),
+            Err(e) => {
+                r = out.fail(cmd, &e);
+                continue;
+            }
+        };
         if headers {
             header(&mut out, &mut first, name);
         }
         if sign == Some('-') {
             // all but the last `count`
-            let data = src.rest();
+            let data = match src.rest() {
+                Ok(d) => d,
+                Err(e) => {
+                    r = out.fail(cmd, &e);
+                    continue;
+                }
+            };
             let end = if by_bytes {
                 data.len().saturating_sub(count)
             } else {
-                let ends = line_ends(&data);
+                let ends = line_ends(&data, if zero { 0 } else { b'\n' });
                 if count >= ends.len() {
                     0
                 } else {
@@ -118,38 +210,40 @@ pub fn head(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 }
             };
             out.bytes(&data[..end]);
-        } else if by_bytes {
-            let mut left = count;
-            while left > 0 {
+            continue;
+        }
+        let mut left = count;
+        while left > 0 && !out.stop() {
+            if by_bytes {
                 let Some(c) = src.chunk() else { break };
                 let take = c.len().min(left);
                 out.bytes(&c[..take]);
                 left -= take;
-            }
-        } else {
-            for _ in 0..count {
+            } else {
                 let Some(l) = src.line() else { break };
                 out.bytes(l.body);
                 out.bytes(l.eol);
-                if src.idle() {
-                    out.flush();
-                }
-                if out.stop() {
-                    break;
-                }
+                left -= 1;
+            }
+            if src.idle() {
+                out.flush();
             }
         }
+        ended(&mut out, cmd, &src, &mut r);
     }
     r
 }
 
-fn read_at(h: HANDLE, pos: i64, buf: &mut [u8]) -> usize {
+/// What is at a place in a file: fewer bytes than there is room for at its end.
+fn read_at(h: HANDLE, pos: i64, buf: &mut [u8]) -> Result<usize, u32> {
     let mut n = 0u32;
-    unsafe {
-        SetFilePointerEx(h, pos, null_mut(), 0);
-        ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, null_mut());
+    let ok =
+        unsafe { SetFilePointerEx(h, pos, null_mut(), 0) != 0 && ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, null_mut()) != 0 };
+    match last_error() {
+        _ if ok => Ok(n as usize),
+        ERROR_HANDLE_EOF => Ok(0),
+        code => Err(code),
     }
-    n as usize
 }
 
 fn size_of(h: HANDLE) -> i64 {
@@ -159,85 +253,131 @@ fn size_of(h: HANDLE) -> i64 {
 }
 
 /// Where the last `lines` lines of a file begin, found from its end without reading the rest.
-fn tail_start(h: HANDLE, size: i64, lines: usize) -> i64 {
+fn tail_start(h: HANDLE, size: i64, lines: usize, ends: u8) -> Result<i64, u32> {
     if lines == 0 {
-        return size;
+        return Ok(size);
     }
     let mut buf = vec![0u8; 65536];
     let (mut pos, mut need) = (size, lines);
     while pos > 0 {
         let len = pos.min(buf.len() as i64);
         pos -= len;
-        let got = read_at(h, pos, &mut buf[..len as usize]);
+        let got = read_at(h, pos, &mut buf[..len as usize])?;
         for i in (0..got).rev() {
             // the line feed that ends the file ends its last line: it is not a boundary
-            if buf[i] == b'\n' && pos + i as i64 != size - 1 {
+            if buf[i] == ends && pos + i as i64 != size - 1 {
                 need -= 1;
                 if need == 0 {
-                    return pos + i as i64 + 1;
+                    return Ok(pos + i as i64 + 1);
                 }
             }
         }
     }
-    0
+    Ok(0)
 }
 
 /// Where line `skip` + 1 begins.
-fn line_start(h: HANDLE, size: i64, skip: usize) -> i64 {
+fn line_start(h: HANDLE, size: i64, skip: usize, ends: u8) -> Result<i64, u32> {
     let mut buf = vec![0u8; 65536];
     let (mut pos, mut left) = (0i64, skip);
     while left > 0 && pos < size {
-        let got = read_at(h, pos, &mut buf);
+        let got = read_at(h, pos, &mut buf)?;
         if got == 0 {
             break;
         }
         for (i, &b) in buf[..got].iter().enumerate() {
-            if b == b'\n' {
+            if b == ends {
                 left -= 1;
                 if left == 0 {
-                    return pos + i as i64 + 1;
+                    return Ok(pos + i as i64 + 1);
                 }
             }
         }
         pos += got as i64;
     }
-    if left == 0 {
-        pos
-    } else {
-        size
-    }
+    Ok(if left == 0 { pos } else { size })
 }
 
-fn copy_range(h: HANDLE, mut pos: i64, end: i64, out: &mut Out) {
+fn copy_range(h: HANDLE, mut pos: i64, end: i64, out: &mut Out) -> Result<(), u32> {
     let mut buf = vec![0u8; 65536];
     while pos < end && !out.stop() {
         let want = (end - pos).min(buf.len() as i64) as usize;
-        let got = read_at(h, pos, &mut buf[..want]);
+        let got = read_at(h, pos, &mut buf[..want])?;
         if got == 0 {
             break;
         }
         out.bytes(&buf[..got]);
         pos += got as i64;
     }
+    Ok(())
+}
+
+/// A file that `tail -f` goes on reading.
+struct Followed {
+    name: String,
+    /// INVALID_HANDLE_VALUE while there is no such file
+    h: HANDLE,
+    pos: i64,
+}
+
+impl Drop for Followed {
+    fn drop(&mut self) {
+        if self.h != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(self.h) };
+        }
+    }
+}
+
+fn open_shared(name: &str) -> HANDLE {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    unsafe { CreateFileW(w(name).as_ptr(), GENERIC_READ, share, null(), OPEN_EXISTING, 0, 0) }
 }
 
 pub fn tail(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["n", "c", "lines", "bytes", "s", "sleep-interval", "pid"], Numbers::Count);
+    let mut args = split(tail);
+    old_count(&mut args, true);
+    let valued = ["n", "c", "lines", "bytes", "s", "sleep-interval", "pid", "follow?"];
+    let o = match getopt(args, &valued, Numbers::Count, Some("f F retry q quiet silent v verbose z zero-terminated")) {
+        Ok(o) => o,
+        Err(e) => return misused(cmd, &e),
+    };
     let (by_bytes, sign, count) = match count_option(cmd, &o) {
         Ok(v) => v,
         Err(code) => return code,
     };
     let from_start = sign == Some('+');
-    let follow = o.any(&["f", "F", "follow"]);
+    let ends = if o.any(&["z", "zero-terminated"]) { 0 } else { b'\n' };
+    // -F keeps to the name: when a log is renamed and begun anew, it is the new one that counts
+    let (follow, by_name) = match o.last(&["f", "F", "follow"]) {
+        None => (false, false),
+        Some(("F", _)) | Some((_, Some("name"))) => (true, true),
+        Some((_, None | Some("descriptor"))) => (true, false),
+        Some((_, Some(how))) => return fail(cmd, &format!("invalid argument '{how}' for '--follow': name or descriptor")),
+    };
+    let retry = o.any(&["F", "retry"]);
+    let pause = match o.val(&["s", "sleep-interval"]).map(|v| (v, v.parse::<f64>())) {
+        None => 250,
+        Some((_, Ok(seconds))) if seconds >= 0.0 => ((seconds * 1000.0) as u64).clamp(50, 86_400_000),
+        Some((v, _)) => return fail(cmd, &format!("invalid number of seconds: '{v}'")),
+    };
+    let until = match o.val(&["pid"]).map(|v| (v, v.parse::<u32>())) {
+        None => None,
+        Some((_, Ok(pid))) => Some(pid),
+        Some((v, Err(_))) => return fail(cmd, &format!("invalid PID: '{v}'")),
+    };
     let files = inputs(&o.args);
     let headers = (files.len() > 1 || o.any(&["v", "verbose"])) && !o.any(&["q", "quiet", "silent"]);
     let mut out = Out::new();
     let (mut r, mut first) = (0, true);
-    let mut watched: Vec<(String, HANDLE, i64)> = Vec::new();
+    let mut watched: Vec<Followed> = Vec::new();
     for name in &files {
-        if name == "-" {
-            let data = match Source::open("-", out.console) {
-                Ok(s) => s.rest(),
+        let h = if name == "-" || is_dir(name) { INVALID_HANDLE_VALUE } else { open_shared(name) };
+        let code = last_error();
+        let mut f = Followed { name: name.clone(), h, pos: 0 };
+        // only a file on a disk can be read from its end
+        if name == "-" || (h != INVALID_HANDLE_VALUE && unsafe { GetFileType(h) } != FILE_TYPE_DISK) {
+            let data = match Source::open(name, out.console).and_then(Source::rest) {
+                Ok(d) => d,
                 Err(e) => {
                     r = out.fail(cmd, &e);
                     continue;
@@ -253,7 +393,7 @@ pub fn tail(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                     data.len() - count.min(data.len())
                 }
             } else {
-                let ends = line_ends(&data);
+                let ends = line_ends(&data, ends);
                 if from_start {
                     if count <= 1 {
                         0
@@ -275,72 +415,108 @@ pub fn tail(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             r = out.fail(cmd, &format!("error reading '{name}': Is a directory"));
             continue;
         }
-        let h = unsafe {
-            CreateFileW(w(name).as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, 0)
-        };
         if h == INVALID_HANDLE_VALUE {
-            r = out.fail(cmd, &format!("cannot open '{name}' for reading: {}", os_error(last_error())));
+            r = out.fail(cmd, &format!("cannot open '{name}' for reading: {}", os_error(code)));
+            if follow && retry {
+                watched.push(f);
+            }
+            continue;
+        }
+        if follow && file_id(h).is_some() && file_id(h) == file_id(io::stdout()) {
+            r = out.fail(cmd, &format!("{name}: input file is output file"));
             continue;
         }
         if headers {
             header(&mut out, &mut first, name);
         }
-        let size = size_of(h);
-        let n = count as i64;
+        f.pos = size_of(h);
+        let n = i64::try_from(count).unwrap_or(i64::MAX);
         let start = match (by_bytes, from_start) {
-            (true, true) => (n - 1).clamp(0, size),
-            (true, false) => size - n.min(size),
-            (false, true) => line_start(h, size, count.saturating_sub(1)),
-            (false, false) => tail_start(h, size, count),
+            (true, true) => Ok((n - 1).clamp(0, f.pos)),
+            (true, false) => Ok(f.pos - n.min(f.pos)),
+            (false, true) => line_start(h, f.pos, count.saturating_sub(1), ends),
+            (false, false) => tail_start(h, f.pos, count, ends),
         };
-        copy_range(h, start, size, &mut out);
+        if let Err(code) = start.and_then(|start| copy_range(h, start, f.pos, &mut out)) {
+            r = out.fail(cmd, &format!("error reading '{name}': {}", os_error(code)));
+        }
         if follow {
-            watched.push((name.clone(), h, size));
-        } else {
-            unsafe { CloseHandle(h) };
+            watched.push(f);
         }
     }
-    if watched.is_empty() {
-        return r;
-    }
     // -f: show what is added to the files, until Ctrl+C
-    let mut last = watched.len() - 1;
-    loop {
-        for (k, (name, h, pos)) in watched.iter_mut().enumerate() {
-            let size = size_of(*h);
-            if size < *pos {
-                out.fail(cmd, &format!("{name}: file truncated"));
-                *pos = 0;
+    let mut last = watched.len().wrapping_sub(1);
+    while !watched.is_empty() {
+        // looked at first, so that what it wrote last is still shown
+        let over = until.is_some_and(|pid| super::sys::signal(pid, 0).is_err());
+        for (k, f) in watched.iter_mut().enumerate() {
+            if by_name || f.h == INVALID_HANDLE_VALUE {
+                let now = open_shared(&f.name);
+                if now == INVALID_HANDLE_VALUE || is_dir(&f.name) || (f.h != INVALID_HANDLE_VALUE && file_id(now) == file_id(f.h)) {
+                    unsafe { CloseHandle(now) };
+                } else {
+                    let what = if f.h == INVALID_HANDLE_VALUE { "has appeared" } else { "has been replaced" };
+                    out.fail(cmd, &format!("'{}' {what};  following new file", f.name));
+                    // what the old one got in the meantime comes first
+                    if f.h != INVALID_HANDLE_VALUE {
+                        let _ = copy_range(f.h, f.pos, size_of(f.h), &mut out);
+                        unsafe { CloseHandle(f.h) };
+                    }
+                    (f.h, f.pos) = (now, 0);
+                }
+                if f.h == INVALID_HANDLE_VALUE {
+                    continue;
+                }
             }
-            if size > *pos {
+            let size = size_of(f.h);
+            if size < f.pos {
+                out.fail(cmd, &format!("{}: file truncated", f.name));
+                f.pos = 0;
+            }
+            if size > f.pos {
                 if headers && k != last {
-                    out.text(&format!("\r\n==> {name} <==\r\n"));
+                    out.text(&format!("\r\n==> {} <==\r\n", f.name));
                     last = k;
                 }
-                copy_range(*h, *pos, size, &mut out);
-                *pos = size;
+                if let Err(code) = copy_range(f.h, f.pos, size, &mut out) {
+                    r = out.fail(cmd, &format!("error reading '{}': {}", f.name, os_error(code)));
+                }
+                f.pos = size;
             }
         }
         out.flush();
-        if out.broken || !nap(250) {
+        if over || out.broken || !nap(pause) {
             break;
         }
-    }
-    for (_, h, _) in watched {
-        unsafe { CloseHandle(h) };
     }
     r
 }
 
 pub fn wc(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &["files0-from", "total"], Numbers::Flags, "l lines w words m chars c bytes L max-line-length");
     // lines, words, characters, bytes, longest line
     let mut show =
         [o.any(&["l", "lines"]), o.any(&["w", "words"]), o.any(&["m", "chars"]), o.any(&["c", "bytes"]), o.any(&["L", "max-line-length"])];
     if !show.contains(&true) {
         show = [true, true, false, true, false];
     }
-    let named = operands(&o.args);
+    let total_line = o.val(&["total"]).unwrap_or("auto");
+    if !matches!(total_line, "auto" | "always" | "only" | "never") {
+        return fail(cmd, &format!("invalid argument '{total_line}' for '--total': auto, always, only or never"));
+    }
+    let mut named = operands(&o.args);
+    if let Some(list) = o.val(&["files0-from"]) {
+        if !named.is_empty() {
+            return fail(cmd, &format!("extra operand '{}': files are named with --files0-from or one by one", named[0]));
+        }
+        named = match names_from(list) {
+            Ok(names) => names,
+            Err(e) => return fail(cmd, &e),
+        };
+        if named.is_empty() {
+            return 0;
+        }
+    }
     let files = if named.is_empty() { vec!["-".to_string()] } else { named.clone() };
     let mut rows: Vec<([u64; 5], String)> = Vec::new();
     let mut total = [0u64; 5];
@@ -382,6 +558,9 @@ pub fn wc(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 return 1;
             }
         }
+        if let Some(e) = src.error() {
+            r = fail(cmd, &e);
+        }
         c[4] = c[4].max(width);
         if name == "-" && unsafe { GetFileType(io::stdin()) } != FILE_TYPE_DISK {
             min_width = 7;
@@ -394,11 +573,17 @@ pub fn wc(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         total[4] = total[4].max(c[4]);
         rows.push((c, if named.is_empty() { String::new() } else { name.clone() }));
     }
-    if files.len() > 1 {
-        rows.push((total, "total".to_string()));
-    }
     let columns = show.iter().filter(|&&s| s).count();
-    let width = if files.len() == 1 && columns == 1 { 1 } else { regular.to_string().len().max(min_width) };
+    let mut width = if files.len() == 1 && columns == 1 { 1 } else { regular.to_string().len().max(min_width) };
+    match total_line {
+        "only" => {
+            rows = vec![(total, String::new())];
+            width = 1;
+        }
+        "always" => rows.push((total, "total".to_string())),
+        "auto" if files.len() > 1 => rows.push((total, "total".to_string())),
+        _ => {}
+    }
     let mut out = Out::new();
     for (c, name) in &rows {
         let nums: Vec<String> = (0..5).filter(|&i| show[i]).map(|i| format!("{:>width$}", c[i])).collect();
@@ -413,8 +598,13 @@ struct KeyOpts {
     /// -g: 1e3 is a thousand
     general: bool,
     human: bool,
+    month: bool,
+    random: bool,
     version: bool,
     fold: bool,
+    /// -d: only blanks, letters and digits count; -i: only what can be printed
+    dictionary: bool,
+    printing: bool,
     reverse: bool,
     blanks: bool,
     /// text is put in the order of the user's language, not of its bytes
@@ -422,19 +612,45 @@ struct KeyOpts {
 }
 
 impl KeyOpts {
-    fn set(&mut self, letters: &str) {
+    /// The letters of `-k 2,3nr`. False for one that is none.
+    fn set(&mut self, letters: &str) -> bool {
         for c in letters.chars() {
             match c {
                 'n' => self.numeric = true,
-                'g' => (self.numeric, self.general) = (true, true),
+                'g' => self.general = true,
                 'h' => self.human = true,
+                'M' => self.month = true,
+                'R' => self.random = true,
                 'V' => self.version = true,
                 'f' => self.fold = true,
+                'd' => self.dictionary = true,
+                'i' => self.printing = true,
                 'r' => self.reverse = true,
                 'b' => self.blanks = true,
-                _ => {}
+                _ => return false,
             }
         }
+        true
+    }
+
+    /// Compared by a number that is worked out once for each key.
+    fn by_value(&self) -> bool {
+        self.numeric || self.general || self.human || self.month || self.random
+    }
+
+    /// Orders that cannot both be followed, as the letters they were asked for with.
+    fn conflict(&self) -> Option<String> {
+        let all = [(self.general, 'g'), (self.human, 'h'), (self.month, 'M'), (self.numeric, 'n'), (self.random, 'R'), (self.version, 'V')];
+        let on: String = all.iter().filter(|o| o.0).map(|o| o.1).collect();
+        (on.len() > 1).then_some(on)
+    }
+
+    /// What is compared of a text under -d and -i, when that is not all of it.
+    fn filter(&self, text: &[u8]) -> Option<Vec<u8>> {
+        let keep = |b: &u8| {
+            *b >= 0x80 || (!self.dictionary || blank(*b) || b.is_ascii_alphanumeric()) && (!self.printing || (0x20..0x7F).contains(b))
+        };
+        ((self.dictionary || self.printing) && !text.iter().all(keep)).then(|| text.iter().copied().filter(keep).collect())
     }
 }
 
@@ -444,6 +660,8 @@ struct Key {
     c1: usize,
     f2: usize,
     c2: usize,
+    /// -b of the end, which is apart from that of the start
+    end_blanks: bool,
     o: KeyOpts,
 }
 
@@ -469,18 +687,22 @@ fn parse_key(spec: &str, global: &KeyOpts) -> Option<Key> {
         Some(b) => part(b)?,
         None => (0, 0, String::new()),
     };
-    if f1 == 0 {
+    if f1 == 0 || (b.is_some() && f2 == 0) || (c1 == 0 && a.contains('.')) {
         return None;
     }
-    let letters = l1 + &l2;
     let mut o = KeyOpts::default();
-    if letters.is_empty() {
+    let mut end_blanks = l2.contains('b');
+    if !o.set(&l1) || !o.set(&l2) {
+        return None;
+    }
+    if l1.is_empty() && l2.is_empty() {
         o = global.clone();
+        end_blanks = global.blanks;
     } else {
-        o.set(&letters);
+        o.blanks = l1.contains('b');
     }
     o.locale = global.locale;
-    Some(Key { f1, c1, f2, c2, o })
+    Some(Key { f1, c1, f2, c2, end_blanks, o })
 }
 
 fn blank(b: u8) -> bool {
@@ -524,64 +746,123 @@ fn fields(line: &[u8], sep: Option<&[u8]>) -> Vec<(usize, usize)> {
 
 fn key_of<'a>(line: &'a [u8], k: &Key, sep: Option<&[u8]>) -> &'a [u8] {
     let f = fields(line, sep);
-    let skip = |(mut s, e): (usize, usize)| {
-        if k.o.blanks || sep.is_none() && k.c1 > 0 {
-            while s < e && blank(line[s]) {
-                s += 1;
-            }
+    let skip = |(mut s, e): (usize, usize), blanks: bool| {
+        while blanks && s < e && blank(line[s]) {
+            s += 1;
         }
         s
     };
-    let start = f.get(k.f1 - 1).map_or(line.len(), |&r| (skip(r) + k.c1.saturating_sub(1)).min(line.len()));
+    let start = f.get(k.f1 - 1).map_or(line.len(), |&r| skip(r, k.o.blanks).saturating_add(k.c1.saturating_sub(1)).min(line.len()));
     let end = if k.f2 == 0 {
         line.len()
     } else {
-        f.get(k.f2 - 1).map_or(line.len(), |&r| if k.c2 == 0 { r.1 } else { (skip(r) + k.c2).min(line.len()) })
+        f.get(k.f2 - 1).map_or(line.len(), |&r| if k.c2 == 0 { r.1 } else { skip(r, k.end_blanks).saturating_add(k.c2).min(line.len()) })
     };
     &line[start.min(end)..end]
 }
 
-/// The number a field starts with; zero when it starts with none.
-fn number(s: &[u8], exponent: bool) -> f64 {
+/// The number a field starts with, as it is written; empty when it starts with none.
+fn number_text(s: &[u8], general: bool) -> &[u8] {
     let s = &s[s.iter().position(|&b| !blank(b)).unwrap_or(s.len())..];
     let mut end = 0;
     let mut dot = false;
     for (i, &b) in s.iter().enumerate() {
         match b {
-            b'-' | b'+' if i == 0 => {}
+            // a plus sign is no part of a number to sort -n
+            b'-' if i == 0 => {}
+            b'+' if i == 0 && general => {}
             b'0'..=b'9' => {}
             b'.' if !dot => dot = true,
             _ => break,
         }
         end = i + 1;
     }
-    if exponent && end > 0 && matches!(s.get(end), Some(b'e' | b'E')) {
+    if !s[..end].iter().any(u8::is_ascii_digit) {
+        return &[];
+    }
+    if general && matches!(s.get(end), Some(b'e' | b'E')) {
         let sign = usize::from(matches!(s.get(end + 1), Some(b'-' | b'+')));
         let digits = s[end + 1 + sign..].iter().take_while(|b| b.is_ascii_digit()).count();
         if digits > 0 {
             end += 1 + sign + digits;
         }
     }
-    std::str::from_utf8(&s[..end]).ok().and_then(|t| t.parse().ok()).unwrap_or(0.0)
+    &s[..end]
 }
 
-/// 2K, 1.5M: a number and its size letter.
+fn number_of(text: &[u8]) -> f64 {
+    std::str::from_utf8(text).ok().and_then(|t| t.parse().ok()).unwrap_or(0.0)
+}
+
+/// The number a field starts with; zero when it starts with none.
+fn number(s: &[u8], general: bool) -> f64 {
+    number_of(number_text(s, general))
+}
+
+/// `-g`: what is no number at all comes before every number, and a NaN is the next.
+fn general_number(s: &[u8]) -> f64 {
+    if !number_text(s, true).is_empty() {
+        return number(s, true);
+    }
+    let t = String::from_utf8_lossy(s).trim_start().to_ascii_lowercase();
+    match t.strip_prefix(['-', '+']).unwrap_or(&t) {
+        u if u.starts_with("inf") && t.starts_with('-') => f64::NEG_INFINITY,
+        u if u.starts_with("inf") => f64::INFINITY,
+        // negative, they come before everything else in the order of `total_cmp`
+        u if u.starts_with("nan") => -f64::NAN.abs(),
+        _ => f64::from_bits(u64::MAX),
+    }
+}
+
+/// Two numbers that are the same to 15 digits or so, digit by digit.
+fn exact_cmp(a: &[u8], b: &[u8]) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    let parts = |s| {
+        let t: &[u8] = number_text(s, false);
+        let (negative, t) = match t.strip_prefix(b"-") {
+            Some(t) => (true, t),
+            None => (false, t),
+        };
+        let dot = t.iter().position(|&b| b == b'.').unwrap_or(t.len());
+        let (whole, part) = (&t[..dot], t.get(dot + 1..).unwrap_or(&[]));
+        let whole = &whole[whole.iter().position(|&b| b != b'0').unwrap_or(whole.len())..];
+        let part = &part[..part.iter().rposition(|&b| b != b'0').map_or(0, |p| p + 1)];
+        (negative && !(whole.is_empty() && part.is_empty()), whole, part)
+    };
+    let (a, b) = (parts(a), parts(b));
+    let size = a.1.len().cmp(&b.1.len()).then_with(|| a.1.cmp(b.1)).then_with(|| a.2.cmp(b.2));
+    match (a.0, b.0) {
+        (false, false) => size,
+        (true, true) => size.reverse(),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+    }
+}
+
+/// 2K, 1.5M: first by the letter and then by the number, as `sort -h` has it (1023M before 1G).
 fn human_number(s: &[u8]) -> f64 {
     let t = &s[s.iter().position(|&b| !blank(b)).unwrap_or(s.len())..];
-    let digits = t.iter().take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+')).count();
-    let rank = match t.get(digits).map(u8::to_ascii_uppercase) {
-        Some(b'K') => 1,
-        Some(b'M') => 2,
-        Some(b'G') => 3,
-        Some(b'T') => 4,
-        Some(b'P') => 5,
-        _ => 0,
-    };
-    number(t, false) * 1024f64.powi(rank)
+    let digits = number_text(t, false).len();
+    let v = number(t, false);
+    let rank = t.get(digits).and_then(|c| b"KMGTPEZYRQ".iter().position(|u| *u == c.to_ascii_uppercase())).map_or(0, |p| p + 1);
+    if v == 0.0 {
+        return 0.0;
+    }
+    (rank as f64 + v.abs() / (v.abs() + 1.0)) * v.signum()
+}
+
+/// `-M`: jan is 1, dec is 12, and anything else comes before them.
+fn month(s: &[u8]) -> f64 {
+    let t = &s[s.iter().position(|&b| !blank(b)).unwrap_or(s.len())..];
+    let Some(name) = t.get(..3) else { return 0.0 };
+    let all = b"JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC";
+    all.chunks(3).position(|m| m.eq_ignore_ascii_case(name)).map_or(0.0, |m| m as f64 + 1.0)
 }
 
 /// file2 before file10: runs of digits compare as numbers.
-fn version_cmp(a: &[u8], b: &[u8]) -> Ordering {
+pub fn version_cmp(a: &[u8], b: &[u8]) -> Ordering {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
@@ -613,6 +894,15 @@ fn c_locale() -> bool {
         .iter()
         .find_map(|n| get_env(n).filter(|v| !v.is_empty()))
         .is_some_and(|v| v == "C" || v == "POSIX" || v.starts_with("C."))
+}
+
+/// How lines are ordered when nothing else is said: the order `sort` puts them in, and `comm` expects.
+pub fn line_order() -> fn(&[u8], &[u8]) -> Ordering {
+    if c_locale() {
+        |a, b| a.cmp(b)
+    } else {
+        |a, b| collate(a, b, false)
+    }
 }
 
 /// The order of the user's language, which is what SORT.EXE and a Unix sort in a UTF-8 locale both give:
@@ -696,11 +986,7 @@ fn sort_key(text: &[u8], fold: bool, wide: &mut Vec<u16>, into: &mut Vec<u8>) {
 }
 
 fn cmp_key(a: &[u8], b: &[u8], o: &KeyOpts) -> Ordering {
-    let ord = if o.numeric {
-        number(a, o.general).partial_cmp(&number(b, o.general)).unwrap_or(Ordering::Equal)
-    } else if o.human {
-        human_number(a).partial_cmp(&human_number(b)).unwrap_or(Ordering::Equal)
-    } else if o.version {
+    let ord = if o.version {
         version_cmp(a, b)
     } else {
         let trim = |s: &'_ [u8]| -> usize {
@@ -727,14 +1013,46 @@ fn cmp_key(a: &[u8], b: &[u8], o: &KeyOpts) -> Ordering {
 }
 
 pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["k", "t", "o", "key", "field-separator", "output", "S", "T", "parallel"], Numbers::Flags);
+    // Sizes, folders and threads are how GNU sort gets along with little memory. -m takes files that are
+    // in order already, for which sorting them gives the same.
+    let valued = [
+        "k",
+        "key",
+        "t",
+        "field-separator",
+        "o",
+        "output",
+        "sort",
+        "check?",
+        "files0-from",
+        "S",
+        "buffer-size",
+        "T",
+        "temporary-directory",
+        "parallel",
+        "batch-size",
+    ];
+    let o = options!(
+        cmd,
+        tail,
+        &valued,
+        Numbers::Flags,
+        "n numeric-sort g general-numeric-sort h human-numeric-sort V version-sort M month-sort R random-sort f ignore-case \
+         d dictionary-order i ignore-nonprinting r reverse b ignore-leading-blanks u unique s stable c C m merge z zero-terminated"
+    );
+    const TROUBLE: i32 = 2;
+    let wrong = |what: &str| fail(cmd, what).max(TROUBLE);
     let mut global = KeyOpts::default();
     for (letter, long) in [
         ("n", "numeric-sort"),
         ("g", "general-numeric-sort"),
         ("h", "human-numeric-sort"),
         ("V", "version-sort"),
+        ("M", "month-sort"),
+        ("R", "random-sort"),
         ("f", "ignore-case"),
+        ("d", "dictionary-order"),
+        ("i", "ignore-nonprinting"),
         ("r", "reverse"),
         ("b", "ignore-leading-blanks"),
     ] {
@@ -742,42 +1060,101 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             global.set(letter);
         }
     }
+    if let Some(how) = o.val(&["sort"]) {
+        let letter = match how {
+            "numeric" => "n",
+            "general-numeric" => "g",
+            "human-numeric" => "h",
+            "version" => "V",
+            "month" => "M",
+            "random" => "R",
+            _ => return wrong(&format!("invalid argument '{how}' for '--sort'")),
+        };
+        global.set(letter);
+    }
     global.locale = !c_locale();
     let mut keys = Vec::new();
     for spec in o.vals(&["k", "key"]) {
         match parse_key(spec, &global) {
             Some(k) => keys.push(k),
-            None => return fail(cmd, &format!("invalid key: '{spec}'")) + 1,
+            None => return wrong(&format!("invalid key: '{spec}'")),
         }
     }
-    let sep: Option<Vec<u8>> = o.val(&["t", "field-separator"]).map(|s| if s == "\\t" { vec![b'\t'] } else { s.as_bytes().to_vec() });
-    if sep.as_ref().is_some_and(|s| s.is_empty()) {
-        return fail(cmd, "empty tab") + 1;
+    if let Some(both) = keys.iter().map(|k| &k.o).chain([&global]).find_map(KeyOpts::conflict) {
+        return wrong(&format!("options '-{both}' are incompatible"));
     }
+    let sep: Option<Vec<u8>> = match o.val(&["t", "field-separator"]) {
+        None => None,
+        Some("\\t") => Some(vec![b'\t']),
+        Some("\\0") => Some(vec![0]),
+        Some("") => return wrong("empty tab"),
+        Some(s) if s.chars().count() > 1 => return wrong(&format!("multi-character tab '{s}'")),
+        Some(s) => Some(s.as_bytes().to_vec()),
+    };
     let sep = sep.as_deref();
-    let (unique, stable) = (o.any(&["u", "unique"]), o.any(&["s", "stable"]));
+    let (unique, stable, zero) = (o.any(&["u", "unique"]), o.any(&["s", "stable"]), o.any(&["z", "zero-terminated"]));
+    // only look whether it is in order: -c says where it is not, -C says nothing
+    let check = match o.last(&["c", "C", "check"]) {
+        None => None,
+        Some(("C", _)) | Some((_, Some("quiet" | "silent"))) => Some(false),
+        Some((_, None | Some("diagnose-first"))) => Some(true),
+        Some((_, Some(how))) => return wrong(&format!("invalid argument '{how}' for '--check'")),
+    };
+    let mut names = operands(&o.args);
+    if let Some(list) = o.val(&["files0-from"]) {
+        if !names.is_empty() {
+            return wrong(&format!("extra operand '{}': files are named with --files0-from or one by one", names[0]));
+        }
+        names = match names_from(list) {
+            Ok(n) if n.is_empty() => return wrong(&format!("no input from '{list}'")),
+            Ok(n) => n,
+            Err(e) => return wrong(&e),
+        };
+    } else if names.is_empty() {
+        names.push("-".to_string());
+    }
+    if check.is_some() && names.len() > 1 {
+        return wrong(&format!("extra operand '{}' not allowed with -c", names[1]));
+    }
     let mut data: Vec<Vec<u8>> = Vec::new();
-    for name in inputs(&o.args) {
-        match text_of(&name) {
+    for name in &names {
+        match text_of(name) {
             Ok(d) => data.push(d),
-            Err(e) => return fail(cmd, &e) + 1,
+            Err(e) => return wrong(&e),
         }
     }
-    let eol = data.iter().find(|d| !d.is_empty()).map_or(&b"\r\n"[..], |d| eol_of(d));
-    let recs: Vec<(&[u8], &[u8])> = data.iter().flat_map(|d| Lines::new(d)).collect();
+    let eol = if zero { &b"\0"[..] } else { data.iter().find(|d| !d.is_empty()).map_or(&b"\r\n"[..], |d| eol_of(d)) };
+    let recs: Vec<(&[u8], &[u8])> = data.iter().flat_map(|d| Lines::zero(d, zero)).collect();
     // What each key is in each line is worked out once, not at every comparison: where it lies, and the
     // number it stands for when it is compared as one.
     let nk = keys.len().max(1);
     let opts_of = |k: usize| if keys.is_empty() { &global } else { &keys[k].o };
+    let text_of_key = |line, k: usize| if keys.is_empty() { line } else { key_of(line, &keys[k], sep) };
+    // -d and -i compare less than there is, and that has to be put somewhere
+    let filtered: Vec<Option<Vec<u8>>> = if (0..nk).any(|k| opts_of(k).dictionary || opts_of(k).printing) {
+        recs.iter().flat_map(|(line, _)| (0..nk).map(|k| opts_of(k).filter(text_of_key(line, k)))).collect()
+    } else {
+        Vec::new()
+    };
+    let chance = std::collections::hash_map::RandomState::new();
     let mut cache: Vec<(&[u8], f64)> = Vec::with_capacity(recs.len() * nk);
     for (line, _) in &recs {
         for k in 0..nk {
-            let text = if keys.is_empty() { *line } else { key_of(line, &keys[k], sep) };
+            let text = match filtered.get(cache.len()) {
+                Some(Some(less)) => less,
+                _ => text_of_key(line, k),
+            };
             let o = opts_of(k);
             let value = if o.numeric {
-                number(text, o.general)
+                number(text, false)
+            } else if o.general {
+                general_number(text)
             } else if o.human {
                 human_number(text)
+            } else if o.month {
+                month(text)
+            } else if o.random {
+                std::hash::BuildHasher::hash_one(&chance, text) as f64
             } else {
                 0.0
             };
@@ -788,7 +1165,7 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     // (a sort key), and after that a comparison is a comparison of bytes. Past a size where the keys
     // would cost more memory than the time is worth, the texts are compared as they are.
     let total: usize = data.iter().map(Vec::len).sum();
-    let worded = |o: &KeyOpts| o.locale && !(o.numeric || o.human || o.version);
+    let worded = |o: &KeyOpts| o.locale && !(o.by_value() || o.version);
     let keyed = total <= (96 << 20) && (0..nk).any(|k| worded(opts_of(k)));
     let mut sort_keys: Vec<u8> = Vec::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -846,8 +1223,10 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 } else {
                     ord
                 }
-            } else if o.numeric || o.human {
-                let ord = a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal);
+            } else if o.by_value() {
+                let ord = (a.1 + 0.0).total_cmp(&(b.1 + 0.0));
+                // numbers of more digits than a floating-point one has room for
+                let ord = if ord == Ordering::Equal && (o.numeric || o.human) { exact_cmp(a.0, b.0) } else { ord };
                 if o.reverse {
                     ord.reverse()
                 } else {
@@ -874,11 +1253,14 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             }
         })
     };
-    if o.any(&["c", "check"]) {
-        for n in 1..recs.len() {
+    if let Some(aloud) = check {
+        for (n, rec) in recs.iter().enumerate().skip(1) {
             let ord = full(n - 1, n);
             if ord == Ordering::Greater || (unique && ord == Ordering::Equal) {
-                return fail(cmd, &format!("-:{}: disorder: {}", n + 1, decode(recs[n].0)));
+                if aloud {
+                    fail(cmd, &format!("{}:{}: disorder: {}", names[0], n + 1, decode(rec.0)));
+                }
+                return 1;
             }
         }
         return 0;
@@ -904,23 +1286,60 @@ pub fn sort(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             }
         }
     }
-    match to_file.map(|f| write_file(&f, &sink)) {
-        Some(Err(e)) => fail(cmd, &e) + 1,
+    match to_file.map(|f| replace_file(&f, &sink)) {
+        Some(Err(e)) => wrong(&e),
         _ => 0,
     }
 }
 
 pub fn uniq(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["f", "s", "w", "skip-fields", "skip-chars", "check-chars"], Numbers::Flags);
+    let o = options!(
+        cmd,
+        tail,
+        &["f", "skip-fields", "s", "skip-chars", "w", "check-chars", "all-repeated?", "group?"],
+        Numbers::Flags,
+        "c count d repeated u unique i ignore-case D z zero-terminated"
+    );
     let (count, dups, uniques, icase) =
         (o.any(&["c", "count"]), o.any(&["d", "repeated"]), o.any(&["u", "unique"]), o.any(&["i", "ignore-case"]));
-    let nums = (o.num(&["f", "skip-fields"]), o.num(&["s", "skip-chars"]), o.num(&["w", "check-chars"]));
-    let (Ok(skip_fields), Ok(skip_chars), Ok(width)) = nums else {
-        return fail(cmd, "invalid number");
+    // more than fits is as much as there is
+    let number = |names: &[&str], what: &str, none: usize| match o.val(names) {
+        None => Ok(none),
+        Some(v) => count_usize(v).ok_or_else(|| fail(cmd, &format!("{v}: invalid number of {what}"))),
     };
+    let nums = (
+        number(&["f", "skip-fields"], "fields to skip", 0),
+        number(&["s", "skip-chars"], "bytes to skip", 0),
+        number(&["w", "check-chars"], "bytes to compare", usize::MAX),
+    );
+    let (Ok(skip_fields), Ok(skip_chars), Ok(width)) = nums else { return 1 };
+    // all the lines of each group, with an empty line before, after or between the groups
+    let every = o.last(&["D", "all-repeated", "group"]).map(|(name, how)| match (name, how) {
+        ("group", None) => "separate",
+        (_, how) => how.unwrap_or("none"),
+    });
+    let grouped = o.has("group");
+    match every {
+        Some("none") if !grouped => {}
+        Some("append" | "both") if grouped => {}
+        None | Some("prepend" | "separate") => {}
+        Some(how) => return fail(cmd, &format!("invalid argument '{how}' for '--{}'", if grouped { "group" } else { "all-repeated" })),
+    }
+    if grouped && (count || dups || uniques || o.any(&["D", "all-repeated"])) {
+        return fail(cmd, "--group is mutually exclusive with -c/-d/-D/-u");
+    }
+    if count && every.is_some() {
+        return fail(cmd, "printing all duplicated lines and repeat counts is meaningless");
+    }
+    if uniques && every.is_some() {
+        return fail(cmd, "all the repeated lines (-D) and only those that are not (-u) cannot both be had");
+    }
     let key = |line: &[u8]| -> Vec<u8> {
         let mut i = 0;
-        for _ in 0..skip_fields.unwrap_or(0) {
+        for _ in 0..skip_fields {
+            if i == line.len() {
+                break;
+            }
             while i < line.len() && blank(line[i]) {
                 i += 1;
             }
@@ -928,8 +1347,8 @@ pub fn uniq(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 i += 1;
             }
         }
-        i = (i + skip_chars.unwrap_or(0)).min(line.len());
-        let end = width.map_or(line.len(), |w| (i + w).min(line.len()));
+        i = i.saturating_add(skip_chars).min(line.len());
+        let end = i.saturating_add(width).min(line.len());
         if icase {
             line[i..end].to_ascii_lowercase()
         } else {
@@ -937,37 +1356,64 @@ pub fn uniq(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         }
     };
     let files = operands(&o.args);
+    if files.len() > 2 {
+        return fail(cmd, &format!("extra operand '{}'", files[2]));
+    }
     let mut out = Out::new();
     let mut src = match Source::open(files.first().map_or("-", |f| f.as_str()), true) {
-        Ok(s) => s,
+        Ok(s) => s.zero(o.any(&["z", "zero-terminated"])),
         Err(e) => return fail(cmd, &e),
     };
-    let to_file = files.get(1);
+    let to_file = files.get(1).filter(|f| *f != "-");
+    if to_file.is_none() && src.is_output() {
+        return fail(cmd, &format!("{}: input file is output file", files.first().map_or("-", |f| f.as_str())));
+    }
     let mut sink: Vec<u8> = Vec::new();
-    // the line being counted: (its text and ending, its key, how often it has come)
-    let mut held: Option<(Vec<u8>, Vec<u8>, u64)> = None;
-    let mut emit = |held: &Option<(Vec<u8>, Vec<u8>, u64)>, out: &mut Out| {
-        let Some((text, _, n)) = held else { return };
-        if (dups && *n < 2) || (uniques && *n > 1) {
-            return;
-        }
-        let prefix = if count { format!("{n:7} ") } else { String::new() };
+    let mut put = |b: &[u8], out: &mut Out| {
         if to_file.is_some() {
-            sink.extend_from_slice(prefix.as_bytes());
-            sink.extend_from_slice(text);
+            sink.extend_from_slice(b);
         } else {
-            out.text(&prefix);
-            out.bytes(text);
+            out.bytes(b);
         }
     };
+    // the first line of the group there is now: (its text and ending, its key, how often it has come)
+    let mut held: Option<(Vec<u8>, Vec<u8>, u64)> = None;
+    let mut groups = 0u64;
+    let finish = |held: &Option<(Vec<u8>, Vec<u8>, u64)>, put: &mut dyn FnMut(&[u8], &mut Out), out: &mut Out| {
+        let Some((text, _, n)) = held else { return };
+        if every.is_some() || (dups && *n < 2) || (uniques && *n > 1) {
+            return;
+        }
+        if count {
+            put(format!("{n:7} ").as_bytes(), out);
+        }
+        put(text, out);
+    };
+    let mut end: &[u8] = b"\r\n";
     while let Some(l) = src.line() {
         let k = key(l.body);
-        match &mut held {
-            Some((_, hk, n)) if *hk == k => *n += 1,
-            _ => {
-                emit(&held, &mut out);
-                held = Some(([l.body, l.end].concat(), k, 1));
+        end = l.end;
+        let line = [l.body, l.end].concat();
+        let same = matches!(&held, Some((_, hk, _)) if *hk == k);
+        if !same {
+            finish(&held, &mut put, &mut out);
+            held = Some((line.clone(), k, 0));
+        }
+        let Some((first, _, n)) = &mut held else { continue };
+        *n += 1;
+        // -D waits for the second of a group, --group does not
+        let begins = if grouped { *n == 1 } else { *n == 2 };
+        if let Some(how) = every.filter(|_| begins || *n > 1) {
+            if begins {
+                if matches!(how, "prepend" | "both") || (groups > 0 && matches!(how, "separate" | "append")) {
+                    put(l.end, &mut out);
+                }
+                groups += 1;
+                if !grouped {
+                    put(first, &mut out);
+                }
             }
+            put(&line, &mut out);
         }
         if src.idle() {
             out.flush();
@@ -976,23 +1422,30 @@ pub fn uniq(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             return 0;
         }
     }
-    emit(&held, &mut out);
-    match to_file.map(|f| write_file(f, &sink)) {
+    finish(&held, &mut put, &mut out);
+    if groups > 0 && matches!(every, Some("append" | "both")) {
+        put(end, &mut out);
+    }
+    let mut r = 0;
+    ended(&mut out, cmd, &src, &mut r);
+    match to_file.map(|f| replace_file(f, &sink)) {
         Some(Err(e)) => fail(cmd, &e),
-        _ => 0,
+        _ => r,
     }
 }
 
-/// `1,3-5,7-` as inclusive ranges counted from one.
+/// `1,3-5,7-` as inclusive ranges counted from one, in order and without overlap.
 fn ranges(list: &str) -> Option<Vec<(usize, usize)>> {
+    // more than fits is the end of the line
+    let at = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().unwrap_or(usize::MAX));
     let mut v = Vec::new();
-    for part in list.split(',') {
+    for part in list.split([',', ' ', '\t']) {
         let (a, b) = match part.split_once('-') {
-            Some((a, b)) => {
-                (if a.is_empty() { 1 } else { a.trim().parse().ok()? }, if b.is_empty() { usize::MAX } else { b.trim().parse().ok()? })
-            }
+            Some(("", "")) => return None,
+            Some((a, b)) => (if a.is_empty() { 1 } else { at(a)? }, if b.is_empty() { usize::MAX } else { at(b)? }),
+            None if part.is_empty() => return None,
             None => {
-                let n = part.trim().parse().ok()?;
+                let n = at(part)?;
                 (n, n)
             }
         };
@@ -1001,48 +1454,106 @@ fn ranges(list: &str) -> Option<Vec<(usize, usize)>> {
         }
         v.push((a, b));
     }
-    Some(v)
+    v.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    Some(out)
+}
+
+/// Everything that is in none of these ranges.
+fn other_than(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 1usize;
+    for &(a, b) in ranges {
+        if a > from {
+            out.push((from, a - 1));
+        }
+        if b == usize::MAX {
+            return out;
+        }
+        from = b + 1;
+    }
+    out.push((from, usize::MAX));
+    out
 }
 
 pub fn cut(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["f", "d", "c", "b", "fields", "delimiter", "characters", "bytes", "output-delimiter"], Numbers::Flags);
-    let (by_fields, by_chars, by_bytes) = (o.val(&["f", "fields"]), o.val(&["c", "characters"]), o.val(&["b", "bytes"]));
-    let Some(list) = by_fields.or(by_chars).or(by_bytes) else {
-        return fail(cmd, "you must specify a list of bytes, characters, or fields");
+    // -n (do not split characters) is what -c does here in any case
+    let o = options!(
+        cmd,
+        tail,
+        &["f", "fields", "d", "delimiter", "c", "characters", "b", "bytes", "output-delimiter"],
+        Numbers::Flags,
+        "s only-delimited complement z zero-terminated n"
+    );
+    let lists: Vec<(&str, &str)> = [["f", "fields"], ["c", "characters"], ["b", "bytes"]]
+        .iter()
+        .flat_map(|names| o.vals(names).into_iter().map(|v| (names[0], v)).collect::<Vec<_>>())
+        .collect();
+    let &[(what, list)] = lists.as_slice() else {
+        let why = if lists.is_empty() {
+            "you must specify a list of bytes, characters, or fields"
+        } else {
+            "only one type of list may be specified"
+        };
+        return fail(cmd, why);
     };
-    let Some(wanted) = ranges(list) else {
+    let Some(mut wanted) = ranges(list) else {
         return fail(cmd, &format!("invalid field or position list: '{list}'"));
     };
-    let complement = o.has("complement");
-    let picked = |n: usize| wanted.iter().any(|&(a, b)| a <= n && n <= b) != complement;
+    if o.has("complement") {
+        wanted = other_than(&wanted);
+    }
     let delim = match o.val(&["d", "delimiter"]) {
+        Some(_) if what != "f" => return fail(cmd, "an input delimiter may be specified only when operating on fields"),
         None => "\t".to_string(),
         Some(d) if d.chars().count() == 1 => d.to_string(),
         Some("\\t") => "\t".to_string(),
         Some(_) => return fail(cmd, "the delimiter must be a single character"),
     };
-    let glue = o.val(&["output-delimiter"]).map(str::to_string);
     let only_delimited = o.any(&["s", "only-delimited"]);
+    if only_delimited && what != "f" {
+        return fail(cmd, "suppressing non-delimited lines makes sense only when operating on fields");
+    }
+    // between fields it is the delimiter that was there; between runs of characters there is none
+    let glue = o.val(&["output-delimiter"]).map_or(if what == "f" { delim.clone() } else { String::new() }, str::to_string);
+    let zero = o.any(&["z", "zero-terminated"]);
     let mut out = Out::new();
     let mut r = 0;
     for name in inputs(&o.args) {
-        let mut src = source!(out, cmd, &name, true, r);
+        let mut src = source!(out, cmd, &name, true, r).zero(zero);
         while let Some(l) = src.line() {
-            if by_bytes.is_some() {
-                let kept: Vec<u8> = l.body.iter().enumerate().filter(|(i, _)| picked(i + 1)).map(|(_, &b)| b).collect();
-                out.bytes(&kept);
+            if what == "b" {
+                let mut first = true;
+                for &(a, b) in wanted.iter().take_while(|w| w.0 <= l.body.len()) {
+                    if !first {
+                        out.bytes(glue.as_bytes());
+                    }
+                    first = false;
+                    out.bytes(&l.body[a - 1..b.min(l.body.len())]);
+                }
             } else {
                 let text = decode(l.body);
-                let kept: String = if by_chars.is_some() {
-                    text.chars().enumerate().filter(|(i, _)| picked(i + 1)).map(|(_, c)| c).collect()
+                if what == "f" && only_delimited && !text.contains(delim.as_str()) {
+                    continue;
+                }
+                let kept = if what == "c" {
+                    // where each character begins, and the end
+                    let at: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+                    let n = at.len() - 1;
+                    let runs: Vec<&str> = wanted.iter().take_while(|w| w.0 <= n).map(|&(a, b)| &text[at[a - 1]..at[b.min(n)]]).collect();
+                    runs.join(&glue)
                 } else if !text.contains(delim.as_str()) {
-                    if only_delimited {
-                        continue;
-                    }
                     text.to_string()
                 } else {
-                    let parts: Vec<&str> = text.split(delim.as_str()).enumerate().filter(|(i, _)| picked(i + 1)).map(|(_, f)| f).collect();
-                    parts.join(glue.as_deref().unwrap_or(&delim))
+                    let parts: Vec<&str> = text.split(delim.as_str()).collect();
+                    let runs = wanted.iter().take_while(|w| w.0 <= parts.len());
+                    runs.flat_map(|&(a, b)| &parts[a - 1..b.min(parts.len())]).copied().collect::<Vec<_>>().join(&glue)
                 };
                 out.bytes(&recode(l.body, &kept));
             }
@@ -1054,6 +1565,7 @@ pub fn cut(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 return r;
             }
         }
+        ended(&mut out, cmd, &src, &mut r);
     }
     r
 }
@@ -1093,6 +1605,15 @@ fn escape(c: &[char]) -> (char, usize) {
     }
 }
 
+/// An escape that stands for a byte and not for a character, `\101` or `\x41`, and how long it is.
+fn byte_escape(c: &[char]) -> Option<(u8, usize)> {
+    if !matches!(c.first(), Some('0'..='7' | 'x')) {
+        return None;
+    }
+    let (ch, used) = escape(c);
+    (used > 1 || c[0] != 'x').then_some((ch as u32 as u8, used))
+}
+
 /// Text with its backslash escapes carried out.
 pub fn unescape(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
@@ -1111,74 +1632,154 @@ pub fn unescape(s: &str) -> String {
     out
 }
 
-/// A set of characters as tr takes it: `a-z`, `[:digit:]`, `\n`.
-fn tr_set(spec: &str) -> Vec<char> {
+/// A set of characters as tr takes it.
+#[derive(Debug, Default, PartialEq)]
+struct TrSet {
+    chars: Vec<char>,
+    /// `[x*]`: where in `chars` this one goes, as often as it takes to make the set as long as the first
+    filler: Option<(usize, char)>,
+    /// something outside ASCII was typed as a character, not as the number of a byte
+    wide: bool,
+    /// a class other than upper and lower
+    class: bool,
+}
+
+/// `a-z`, `[:digit:]`, `[=e=]`, `\n`, `\101`, and in the second set `[x*5]` and `[x*]`.
+fn tr_set(spec: &str, second: bool) -> Result<TrSet, String> {
     let c: Vec<char> = spec.chars().collect();
-    let mut out = Vec::new();
+    let mut out = TrSet::default();
     let mut i = 0;
+    // one character or the escape of one
+    let one = |i: &mut usize, wide: &mut bool| -> char {
+        let lo = c[*i];
+        *i += 1;
+        if lo != '\\' || *i >= c.len() {
+            *wide |= !lo.is_ascii();
+            return lo;
+        }
+        let (ch, used) = escape(&c[*i..]);
+        *wide |= !ch.is_ascii() && byte_escape(&c[*i..]).is_none();
+        *i += used;
+        ch
+    };
     while i < c.len() {
-        if c[i] == '[' && c.get(i + 1) == Some(&':') {
-            if let Some(end) = (i + 2..c.len().saturating_sub(1)).find(|&k| c[k] == ':' && c[k + 1] == ']') {
+        if c[i] == '[' && matches!(c.get(i + 1), Some(':' | '=')) {
+            let mark = c[i + 1];
+            if let Some(end) = (i + 2..c.len().saturating_sub(1)).find(|&k| c[k] == mark && c[k + 1] == ']') {
                 let name: String = c[i + 2..end].iter().collect();
-                let test: Option<fn(&char) -> bool> = match name.as_str() {
-                    "alpha" => Some(char::is_ascii_alphabetic),
-                    "digit" => Some(char::is_ascii_digit),
-                    "alnum" => Some(char::is_ascii_alphanumeric),
-                    "upper" => Some(char::is_ascii_uppercase),
-                    "lower" => Some(char::is_ascii_lowercase),
-                    "space" => Some(|c| matches!(c, ' ' | '\t'..='\r')),
-                    "blank" => Some(|c| matches!(c, ' ' | '\t')),
-                    "punct" => Some(char::is_ascii_punctuation),
-                    "xdigit" => Some(char::is_ascii_hexdigit),
-                    "cntrl" => Some(char::is_ascii_control),
-                    "print" => Some(|c| matches!(c, ' '..='~')),
-                    "graph" => Some(char::is_ascii_graphic),
-                    _ => None,
-                };
-                if let Some(test) = test {
-                    out.extend((0u8..128).map(char::from).filter(test));
+                if mark == '=' && end == i + 3 {
+                    out.wide |= !c[i + 2].is_ascii();
+                    out.chars.push(c[i + 2]);
                     i = end + 2;
+                    continue;
+                }
+                let test: fn(&char) -> bool = match name.as_str() {
+                    "alpha" => char::is_ascii_alphabetic,
+                    "digit" => char::is_ascii_digit,
+                    "alnum" => char::is_ascii_alphanumeric,
+                    "upper" => char::is_ascii_uppercase,
+                    "lower" => char::is_ascii_lowercase,
+                    "space" => |c| matches!(c, ' ' | '\t'..='\r'),
+                    "blank" => |c| matches!(c, ' ' | '\t'),
+                    "punct" => char::is_ascii_punctuation,
+                    "xdigit" => char::is_ascii_hexdigit,
+                    "cntrl" => char::is_ascii_control,
+                    "print" => |c| matches!(c, ' '..='~'),
+                    "graph" => char::is_ascii_graphic,
+                    _ if mark == '=' => return Err(format!("{name}: equivalence class operand must be a single character")),
+                    _ => return Err(format!("invalid character class '{name}'")),
+                };
+                out.class |= !matches!(name.as_str(), "upper" | "lower");
+                out.chars.extend((0u8..128).map(char::from).filter(test));
+                i = end + 2;
+                continue;
+            }
+        }
+        if c[i] == '[' && second && i + 2 < c.len() {
+            // [x*n]: n is octal when it begins with a zero, and none or zero is as many as needed
+            let mut k = i + 1;
+            let mut wide = false;
+            let ch = one(&mut k, &mut wide);
+            if c.get(k) == Some(&'*') {
+                if let Some(end) = (k + 1..c.len()).find(|&e| c[e] == ']') {
+                    let n: String = c[k + 1..end].iter().collect();
+                    let times =
+                        if n.is_empty() { Some(0) } else { usize::from_str_radix(&n, if n.starts_with('0') { 8 } else { 10 }).ok() };
+                    match times {
+                        Some(0) if out.filler.is_some() => return Err("only one [c*] repeat construct may appear in string2".to_string()),
+                        Some(0) => out.filler = Some((out.chars.len(), ch)),
+                        // there are no more characters than this to be translated
+                        Some(n) => out.chars.resize(out.chars.len() + n.min(0x11_0000), ch),
+                        None => return Err(format!("invalid repeat count '{n}' in [c*n] construct")),
+                    }
+                    out.wide |= wide;
+                    i = end + 1;
                     continue;
                 }
             }
         }
-        let mut lo = c[i];
-        i += 1;
-        if lo == '\\' && i < c.len() {
-            let (ch, used) = escape(&c[i..]);
-            lo = ch;
-            i += used;
-        }
+        let from = i;
+        let lo = one(&mut i, &mut out.wide);
         if i + 1 < c.len() && c[i] == '-' {
-            let mut hi = c[i + 1];
-            let mut next = i + 2;
-            if hi == '\\' && next < c.len() {
-                let (ch, used) = escape(&c[next..]);
-                hi = ch;
-                next += used;
+            i += 1;
+            let hi = one(&mut i, &mut out.wide);
+            if hi < lo {
+                let range: String = c[from..i].iter().collect();
+                return Err(format!("range-endpoints of '{range}' are in reverse collating sequence order"));
             }
-            if hi >= lo {
-                out.extend(lo..=hi);
-                i = next;
-                continue;
-            }
+            out.chars.extend(lo..=hi);
+            continue;
         }
-        out.push(lo);
+        out.chars.push(lo);
     }
-    out
+    Ok(out)
 }
 
 pub fn tr(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &[], Numbers::Flags, "d delete s squeeze-repeats c C complement t truncate-set1");
     let (delete, squeeze, complement) = (o.any(&["d", "delete"]), o.any(&["s", "squeeze-repeats"]), o.any(&["c", "C", "complement"]));
-    let sets: Vec<Vec<char>> = o.args.iter().map(|a| tr_set(&a.text)).collect();
-    let needed = if delete == squeeze { 2 } else { 1 };
-    if sets.is_empty() {
+    if o.args.is_empty() {
         return fail(cmd, "missing operand");
     }
-    if sets.len() < needed {
+    // deleting takes one set, deleting and squeezing one for each; squeezing alone may translate first
+    let (least, most) = match (delete, squeeze) {
+        (true, false) => (1, 1),
+        (false, true) => (1, 2),
+        _ => (2, 2),
+    };
+    if o.args.len() < least {
         return fail(cmd, &format!("missing operand after '{}'", o.args[0].text));
     }
+    if let Some(extra) = o.args.get(most) {
+        return fail(cmd, &format!("extra operand '{}'", extra.text));
+    }
+    let mut sets = Vec::new();
+    for (k, a) in o.args.iter().enumerate() {
+        match tr_set(&a.text, k == 1) {
+            Ok(s) => sets.push(s),
+            Err(e) => return fail(cmd, &e),
+        }
+    }
+    let wide = sets.iter().any(|s| s.wide);
+    let translate = !delete && sets.len() == 2;
+    if translate {
+        if sets[1].class {
+            return fail(cmd, "when translating, the only character classes that may appear in string2 are 'upper' and 'lower'");
+        }
+        if let Some((at, ch)) = sets[1].filler {
+            // the complement of a set is every other byte
+            let all = if complement { 256 - sets[0].chars.len().min(256) } else { sets[0].chars.len() };
+            let more = all.saturating_sub(sets[1].chars.len());
+            sets[1].chars.splice(at..at, std::iter::repeat_n(ch, more));
+        }
+        if o.any(&["t", "truncate-set1"]) && !complement {
+            let n = sets[1].chars.len();
+            sets[0].chars.truncate(n);
+        } else if sets[1].chars.is_empty() && !sets[0].chars.is_empty() {
+            return fail(cmd, "when not truncating set1, string2 must be non-empty");
+        }
+    }
+    let sets: Vec<Vec<char>> = sets.into_iter().map(|s| s.chars).collect();
     let set1 = &sets[0];
     let set2: &[char] = sets.get(1).map_or(&[], |s| s.as_slice());
     let in1 = |c: char| set1.contains(&c) != complement;
@@ -1190,7 +1791,7 @@ pub fn tr(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             }
             return (Some(c), squeeze && set2.contains(&c));
         }
-        if set2.is_empty() {
+        if !translate || set2.is_empty() {
             return (Some(c), squeeze && in1(c));
         }
         let to = if complement {
@@ -1213,11 +1814,11 @@ pub fn tr(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     let crlf = set1.contains(&'\n') && !sets.iter().flatten().any(|&c| c == '\r');
     let mut out = Out::new();
     let mut last: Option<char> = None;
-    let bytewise = sets.iter().flatten().all(char::is_ascii);
-    if bytewise {
+    if !wide {
         // exactly as GNU tr works: a byte at a time
         let table: Vec<(Option<char>, bool)> = (0u8..=255).map(|b| act(char::from(b))).collect();
         let mut src = match Source::open("-", false) {
+            Ok(s) if s.is_output() => return fail(cmd, "standard input is the output file"),
             Ok(s) => s,
             Err(e) => return fail(cmd, &e),
         };
@@ -1263,7 +1864,9 @@ pub fn tr(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
             put(b'\r', &mut buf);
             out.bytes(&buf);
         }
-        return 0;
+        let mut r = 0;
+        ended(&mut out, cmd, &src, &mut r);
+        return r;
     }
     let data = match text_of("-") {
         Ok(d) => d,
@@ -1292,60 +1895,179 @@ pub fn tr(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 }
 
 pub fn tee(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
-    let append = o.any(&["a", "append"]);
+    // -p: a file that cannot be written to does not stop the others, which is so in any case
+    let o = options!(cmd, tail, &[], Numbers::Flags, "a append i ignore-interrupts p");
+    let (append, stubborn) = (o.any(&["a", "append"]), o.any(&["i", "ignore-interrupts"]));
     let mut r = 0;
     let mut files = Vec::new();
     for name in operands(&o.args) {
         match create(&name, append) {
-            Ok(h) => files.push(h),
+            // what is added to the file would be read again, and added again
+            Ok(h) if file_id(h).is_some() && file_id(h) == file_id(io::stdin()) => {
+                r = fail(cmd, &format!("{name}: input file is output file"));
+                unsafe { CloseHandle(h) };
+            }
+            Ok(h) => files.push((name, h)),
             Err(e) => r = fail(cmd, &e),
         }
     }
     let mut out = Out::new();
-    if let Ok(mut src) = Source::open("-", false) {
-        while let Some(chunk) = src.chunk() {
-            out.bytes(chunk);
-            for &h in &files {
-                io::write_bytes(h, chunk);
+    match Source::open("-", false) {
+        Ok(src) if src.is_output() => r = out.fail(cmd, "standard input is the output file"),
+        Ok(mut src) => {
+            while let Some(chunk) = src.chunk() {
+                out.bytes(chunk);
+                files.retain(|(name, h)| {
+                    let written = io::write_bytes(*h, chunk);
+                    if !written {
+                        let code = last_error();
+                        r = out.fail(cmd, &format!("{name}: {}", os_error(code)));
+                        unsafe { CloseHandle(*h) };
+                    }
+                    written
+                });
+                out.flush();
+                if interrupted() && !stubborn {
+                    break;
+                }
             }
-            out.flush();
-            if interrupted() {
-                break;
-            }
+            ended(&mut out, cmd, &src, &mut r);
         }
+        Err(e) => r = out.fail(cmd, &e),
     }
-    for h in files {
+    for (_, h) in files {
         unsafe { CloseHandle(h) };
     }
     r
 }
 
+/// Which lines `nl` numbers.
+enum Style {
+    All,
+    Filled,
+    None,
+    Like(Box<super::regex::Regex>),
+}
+
+fn style(text: &str) -> Result<Style, String> {
+    match text {
+        "a" => Ok(Style::All),
+        "t" => Ok(Style::Filled),
+        "n" => Ok(Style::None),
+        _ => match text.strip_prefix('p') {
+            Some(p) => super::regex::Regex::new(p, false, false).map(|re| Style::Like(Box::new(re))),
+            None => Err(format!("invalid numbering style: '{text}'")),
+        },
+    }
+}
+
 pub fn nl(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(
-        cmd,
-        tail,
-        &["b", "w", "s", "v", "body-numbering", "number-width", "number-separator", "starting-line-number", "n", "i"],
-        Numbers::Flags
-    );
-    let all = o.val(&["b", "body-numbering"]) == Some("a");
-    let (Ok(width), Ok(start)) = (o.num(&["w", "number-width"]), o.num(&["v", "starting-line-number"])) else {
-        return fail(cmd, "invalid number");
+    let valued = [
+        "b",
+        "body-numbering",
+        "h",
+        "header-numbering",
+        "f",
+        "footer-numbering",
+        "n",
+        "number-format",
+        "w",
+        "number-width",
+        "s",
+        "number-separator",
+        "v",
+        "starting-line-number",
+        "i",
+        "line-increment",
+        "l",
+        "join-blank-lines",
+        "d",
+        "section-delimiter",
+    ];
+    let o = options!(cmd, tail, &valued, Numbers::Flags, "p no-renumber");
+    let mut styles = Vec::new();
+    for (names, usual) in [(["h", "header-numbering"], "n"), (["b", "body-numbering"], "t"), (["f", "footer-numbering"], "n")] {
+        match style(o.val(&names).unwrap_or(usual)) {
+            Ok(s) => styles.push(s),
+            Err(e) => return fail(cmd, &e),
+        }
+    }
+    let number = |names: &[&str], what: &str, usual: i64| match o.val(names).map(|v| (v, v.trim().parse::<i64>())) {
+        None => Ok(usual),
+        Some((_, Ok(n))) => Ok(n),
+        Some((v, Err(_))) => Err(fail(cmd, &format!("invalid {what}: '{v}'"))),
     };
-    let width = width.unwrap_or(6);
+    let numbers = (
+        number(&["v", "starting-line-number"], "starting line number", 1),
+        number(&["i", "line-increment"], "line number increment", 1),
+        number(&["w", "number-width"], "line number field width", 6),
+        number(&["l", "join-blank-lines"], "line number of blank lines", 1),
+    );
+    let (Ok(start), Ok(step), Ok(width), Ok(joined)) = numbers else { return 1 };
+    let Some(width) = i32::try_from(width).ok().filter(|w| *w > 0).map(|w| w as usize) else {
+        return fail(cmd, &format!("invalid line number field width: '{width}'"));
+    };
+    if joined < 1 {
+        return fail(cmd, &format!("invalid line number of blank lines: '{joined}'"));
+    }
+    let format = o.val(&["n", "number-format"]).unwrap_or("rn");
+    if !matches!(format, "ln" | "rn" | "rz") {
+        return fail(cmd, &format!("invalid line numbering format: '{format}'"));
+    }
     let sep = unescape(o.val(&["s", "number-separator"]).unwrap_or("\t"));
-    let step = o.val(&["i"]).and_then(|v| v.parse::<u64>().ok()).unwrap_or(1);
-    let mut n = start.unwrap_or(1) as u64;
+    // one mark in a line is the start of a footer, two of the body, three of a header
+    let mut mark = o.val(&["d", "section-delimiter"]).unwrap_or("\\:").to_string();
+    if mark.chars().count() == 1 {
+        mark.push(':');
+    }
+    let section = |line: &[u8]| (1..=3).find(|&n| !mark.is_empty() && line == mark.repeat(n).as_bytes()).map(|n| 3 - n);
+    let mut now = 1;
+    let mut n = Some(start);
+    let mut blanks = 0;
     let mut out = Out::new();
     let mut r = 0;
     for name in inputs(&o.args) {
         let mut src = source!(out, cmd, &name, true, r);
         while let Some(l) = src.line() {
-            if all || !l.body.is_empty() {
-                out.text(&format!("{n:>width$}{sep}"));
-                n += step;
+            if let Some(which) = section(l.body) {
+                now = which;
+                if !o.any(&["p", "no-renumber"]) {
+                    n = Some(start);
+                }
+                out.bytes(l.end);
+                continue;
+            }
+            let counted = match &styles[now] {
+                Style::All if joined > 1 && l.body.is_empty() => {
+                    blanks += 1;
+                    blanks == joined
+                }
+                Style::All => true,
+                Style::Filled => !l.body.is_empty(),
+                Style::None => false,
+                Style::Like(re) => re.is_match(&decode(l.body)),
+            };
+            if counted {
+                blanks = 0;
+                let Some(number) = n else { return out.fail(cmd, "line number overflow") };
+                let digits = number.unsigned_abs().to_string();
+                let sign = if number < 0 { "-" } else { "" };
+                let pad = width.saturating_sub(digits.len() + sign.len());
+                if format == "rn" {
+                    out.fill(b' ', pad);
+                }
+                out.text(sign);
+                if format == "rz" {
+                    out.fill(b'0', pad);
+                }
+                out.text(&digits);
+                if format == "ln" {
+                    out.fill(b' ', pad);
+                }
+                out.text(&sep);
+                n = number.checked_add(step);
             } else {
-                out.text(&" ".repeat(width + sep.chars().count()));
+                out.fill(b' ', width + sep.chars().count());
             }
             out.bytes(l.body);
             out.bytes(l.end);
@@ -1356,12 +2078,18 @@ pub fn nl(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 return r;
             }
         }
+        ended(&mut out, cmd, &src, &mut r);
     }
     r
 }
 
 pub fn tac(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &["s", "separator"], Numbers::Flags, "b before");
+    let sep = o.val(&["s", "separator"]).map(unescape);
+    if sep.as_deref() == Some("") {
+        return fail(cmd, "separator cannot be empty");
+    }
+    let before = o.any(&["b", "before"]);
     let mut out = Out::new();
     let mut r = 0;
     for name in inputs(&o.args) {
@@ -1372,10 +2100,21 @@ pub fn tac(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 continue;
             }
         };
-        let lines: Vec<(&[u8], &[u8])> = Lines::new(&data).collect();
-        for (line, eol) in lines.into_iter().rev() {
-            out.bytes(line);
-            out.bytes(eol);
+        // where a piece ends: after each separator, or in front of it
+        let mark = sep.as_deref().unwrap_or("\n").as_bytes();
+        let mut cuts = vec![0];
+        let mut i = 0;
+        while i + mark.len() <= data.len() {
+            if data[i..].starts_with(mark) {
+                cuts.push(if before { i } else { i + mark.len() });
+                i += mark.len();
+            } else {
+                i += 1;
+            }
+        }
+        cuts.push(data.len());
+        for piece in cuts.windows(2).rev() {
+            out.bytes(&data[piece[0]..piece[1]]);
             if out.stop() {
                 return r;
             }
@@ -1385,7 +2124,7 @@ pub fn tac(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 }
 
 pub fn rev(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    let o = options!(cmd, tail, &[], Numbers::Flags, "");
     let mut out = Out::new();
     let mut r = 0;
     for name in inputs(&o.args) {
@@ -1401,55 +2140,146 @@ pub fn rev(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                 return r;
             }
         }
+        ended(&mut out, cmd, &src, &mut r);
     }
     r
 }
 
 pub fn seq(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["s", "separator", "f", "format"], Numbers::Operands);
+    let o = options!(cmd, tail, &["s", "separator", "f", "format"], Numbers::Operands, "w equal-width");
     let words = o.texts();
-    let nums: Option<Vec<f64>> = words.iter().map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite())).collect();
-    let (first, step, last) = match nums.as_deref() {
-        Some([l]) => (1.0, 1.0, *l),
-        Some([f, l]) => (*f, 1.0, *l),
-        Some([f, s, l]) => (*f, *s, *l),
-        _ => return fail(cmd, "usage: seq [first [step]] last"),
+    if !(1..=3).contains(&words.len()) {
+        return fail(cmd, "usage: seq [-w] [-s separator] [-f format] [first [step]] last");
+    }
+    let mut nums = Vec::new();
+    for t in &words {
+        let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).and_then(|h| u64::from_str_radix(h, 16).ok());
+        match hex.map(|n| n as f64).or_else(|| t.trim().parse().ok()).filter(|v: &f64| !v.is_nan()) {
+            Some(v) => nums.push(v),
+            None => return fail(cmd, &format!("invalid floating point argument: '{t}'")),
+        }
+    }
+    let (first, step, last) = match nums.as_slice() {
+        [f, s, l] => (*f, *s, *l),
+        [f, l] => (*f, 1.0, *l),
+        _ => (1.0, 1.0, nums[0]),
     };
     if step == 0.0 {
         return fail(cmd, &format!("invalid Zero increment value: '{}'", words[1]));
     }
-    let decimals = |t: &String| t.split_once('.').map_or(0, |(_, d)| d.len());
-    let prec = words[..words.len() - 1].iter().map(decimals).max().unwrap_or(0);
-    let show = |v: f64| format!("{v:.prec$}");
-    let width = if o.any(&["w", "equal-width"]) { show(first).len().max(show(last).len()) } else { 0 };
     let sep = o.val(&["s", "separator"]).map_or("\r\n".to_string(), unescape);
+    let equal = o.any(&["w", "equal-width"]);
+    let format: Option<Vec<char>> = o.val(&["f", "format"]).map(|f| f.chars().collect());
+    if let Some(f) = &format {
+        if equal {
+            return fail(cmd, "format string may not be specified when printing equal width strings");
+        }
+        if let Err(why) = one_number(f) {
+            return fail(cmd, &format!("format '{}' {why}", f.iter().collect::<String>()));
+        }
+    }
     let mut out = Out::new();
     let mut k = 0u64;
-    loop {
-        let v = first + k as f64 * step;
-        let slack = step.abs() * 1e-9;
-        if (step > 0.0 && v > last + slack) || (step < 0.0 && v < last - slack) {
-            break;
-        }
-        let mut text = show(v);
-        if text.len() < width {
+    // whole numbers are counted as such, of any length
+    let whole: Option<Vec<i128>> = words.iter().map(|t| t.parse().ok()).collect();
+    if let (Some(n), None) = (whole, &format) {
+        let (mut v, step, last) = match n.as_slice() {
+            [f, s, l] => (*f, *s, *l),
+            [f, l] => (*f, 1, *l),
+            _ => (1, 1, n[0]),
+        };
+        let width = if equal { v.to_string().len().max(last.to_string().len()) } else { 0 };
+        while if step > 0 { v <= last } else { v >= last } {
+            if k > 0 {
+                out.text(&sep);
+            }
             // zeros go after the sign
-            let at = usize::from(text.starts_with('-'));
-            text.insert_str(at, &"0".repeat(width - text.len()));
+            let (sign, digits) = (if v < 0 { "-" } else { "" }, v.unsigned_abs().to_string());
+            out.text(sign);
+            out.fill(b'0', width.saturating_sub(sign.len() + digits.len()));
+            out.text(&digits);
+            k += 1;
+            let Some(next) = v.checked_add(step) else { break };
+            v = next;
+            if out.stop() {
+                return 0;
+            }
         }
-        if k > 0 {
-            out.text(&sep);
-        }
-        out.text(&text);
-        k += 1;
-        if out.stop() {
-            return 0;
+    } else {
+        // 1.50 has two decimals and 1.5e1 none
+        let decimals = |t: &String| {
+            let (digits, power) = t.split_once(['e', 'E']).unwrap_or((t, "0"));
+            let written = digits.split_once('.').map_or(0, |(_, d)| d.len() as i64);
+            (written - power.parse::<i64>().unwrap_or(0)).clamp(0, 1100) as usize
+        };
+        let prec = words[..words.len() - 1].iter().map(decimals).max().unwrap_or(0);
+        let show = |v: f64| format!("{v:.prec$}");
+        let width = if equal { show(first).len().max(show(last).len()) } else { 0 };
+        loop {
+            let v = first + k as f64 * step;
+            let slack = step.abs() * 1e-9;
+            if (step > 0.0 && v > last + slack) || (step < 0.0 && v < last - slack) {
+                break;
+            }
+            if k > 0 {
+                out.text(&sep);
+            }
+            match &format {
+                Some(f) => {
+                    let _ = format_once(f, &[Arg::given(v.to_string())], &mut 0, &mut out, &mut false);
+                }
+                None => {
+                    let mut text = show(v);
+                    if text.len() < width {
+                        // zeros go after the sign
+                        let at = usize::from(text.starts_with('-'));
+                        text.insert_str(at, &"0".repeat(width - text.len()));
+                    }
+                    out.text(&text);
+                }
+            }
+            k += 1;
+            if out.stop() {
+                return 0;
+            }
         }
     }
     if k > 0 {
         out.text("\r\n");
     }
     0
+}
+
+/// `seq -f` takes a format with one floating-point number in it.
+fn one_number(f: &[char]) -> Result<(), String> {
+    let mut found = false;
+    let mut i = 0;
+    while i < f.len() {
+        if f[i] != '%' {
+            i += 1;
+            continue;
+        }
+        if f.get(i + 1) == Some(&'%') {
+            i += 2;
+            continue;
+        }
+        if found {
+            return Err("has too many % directives".to_string());
+        }
+        found = true;
+        i += 1;
+        i += f[i..].iter().take_while(|c| "-+ 0#123456789.".contains(**c)).count();
+        match f.get(i) {
+            Some('e' | 'E' | 'f' | 'F' | 'g' | 'G') => i += 1,
+            Some(c) => return Err(format!("has unknown %{c} directive")),
+            None => return Err("ends in %".to_string()),
+        }
+    }
+    if found {
+        Ok(())
+    } else {
+        Err("has no % directive".to_string())
+    }
 }
 
 pub fn yes(_sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
@@ -1463,87 +2293,201 @@ pub fn yes(_sh: &mut Shell, _cmd: &str, tail: &str) -> i32 {
     0
 }
 
-/// `%e` as C prints it: 1.500000e+03.
-fn c_exp(v: f64, prec: usize, upper: bool) -> String {
+/// The decimals of a number that are worked out; a floating-point one has no more than 1074, and the rest
+/// that are asked for are zeros.
+const DECIMALS: usize = 1100;
+
+/// `%e` as C prints it: 1.500000 and e+03.
+fn c_exp(v: f64, prec: usize, upper: bool) -> (String, String) {
     let s = format!("{v:.prec$e}");
     let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
     let e: i32 = e.parse().unwrap_or(0);
-    format!("{m}{}{}{:02}", if upper { 'E' } else { 'e' }, if e < 0 { '-' } else { '+' }, e.abs())
+    (m.to_string(), format!("{}{}{:02}", if upper { 'E' } else { 'e' }, if e < 0 { '-' } else { '+' }, e.abs()))
 }
 
-/// `%g`: the shorter of %f and %e, without trailing zeros.
-fn c_general(v: f64, prec: usize, upper: bool) -> String {
-    let p = prec.max(1);
-    if v == 0.0 {
-        return "0".to_string();
-    }
+/// `%g`: the shorter of %f and %e, without trailing zeros (`%#g` keeps them).
+fn c_general(v: f64, prec: usize, upper: bool, zeros: bool) -> String {
+    let p = prec.clamp(1, DECIMALS);
     let probe = format!("{:.*e}", p - 1, v);
     let exp: i32 = probe.split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
     let strip = |s: &str| -> String {
-        if s.contains('.') {
+        if s.contains('.') && !zeros {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         } else {
             s.to_string()
         }
     };
     if exp < -4 || exp >= p as i32 {
-        let s = c_exp(v, p - 1, upper);
-        let at = s.find(['e', 'E']).unwrap_or(s.len());
-        format!("{}{}", strip(&s[..at]), &s[at..])
+        let (m, e) = c_exp(v, p - 1, upper);
+        format!("{}{e}", strip(&m))
     } else {
         strip(&format!("{:.*}", (p as i32 - 1 - exp).max(0) as usize, v))
     }
 }
 
-/// A printf argument as a whole number: decimal, 0x hex, 0 octal, or 'c for a character's code.
-fn int_arg(s: Option<&str>, bad: &mut bool) -> i64 {
+/// Say what is wrong with an argument of printf, and go on.
+fn doubtful(text: &str, what: &str, bad: &mut bool) {
+    io::errln(&format!("printf: '{text}': {what}"));
+    *bad = true;
+}
+
+/// A printf argument as a whole number: decimal, 0x hex, 0 octal, or 'c for a character's code. A number
+/// with something after it counts as far as it goes.
+fn int_arg(s: Option<&str>, bad: &mut bool) -> i128 {
     let Some(s) = s else { return 0 };
-    let t = s.trim();
+    let t = s.trim_start();
     if let Some(c) = t.strip_prefix(['\'', '"']) {
-        return c.chars().next().map_or(0, |c| c as i64);
+        return c.chars().next().map_or(0, |c| i128::from(c as u32));
     }
-    let (neg, body) = match t.strip_prefix('-') {
+    let (negative, body) = match t.strip_prefix('-') {
         Some(b) => (true, b),
         None => (false, t.strip_prefix('+').unwrap_or(t)),
     };
-    let v = if let Some(h) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        i64::from_str_radix(h, 16).ok()
-    } else if body.len() > 1 && body.starts_with('0') {
-        i64::from_str_radix(&body[1..], 8).ok()
-    } else {
-        body.parse::<i64>().ok()
+    let (radix, digits) = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        Some(h) if h.starts_with(|c: char| c.is_ascii_hexdigit()) => (16, h),
+        _ if body.starts_with('0') => (8, body),
+        _ => (10, body),
     };
-    match v {
-        Some(v) => {
-            if neg {
-                -v
-            } else {
-                v
-            }
+    let used = digits.chars().take_while(|c| c.is_digit(radix)).count();
+    if used == 0 {
+        doubtful(s, "expected a numeric value", bad);
+        return 0;
+    }
+    if used < digits.len() {
+        doubtful(s, "value not completely converted", bad);
+    }
+    let v = i128::from_str_radix(&digits[..used], radix).unwrap_or(i128::MAX);
+    if negative {
+        -v
+    } else {
+        v
+    }
+}
+
+/// The nearest number there is room for, with a word about it when that is another one.
+fn limited(v: i128, low: i128, high: i128, bad: &mut bool) -> i128 {
+    if v < low || v > high {
+        doubtful(&v.to_string(), "Numerical result out of range", bad);
+    }
+    v.clamp(low, high)
+}
+
+/// A printf argument as a floating-point number.
+fn float_arg(s: Option<&str>, bad: &mut bool) -> f64 {
+    let Some(s) = s else { return 0.0 };
+    let t = s.trim_start();
+    if let Ok(v) = t.parse() {
+        return v;
+    }
+    if t.starts_with(['\'', '"']) || t.trim_start_matches(['-', '+']).to_ascii_lowercase().starts_with("0x") {
+        return int_arg(Some(s), bad) as f64;
+    }
+    let number = number_text(t.as_bytes(), true);
+    if number.is_empty() {
+        doubtful(s, "expected a numeric value", bad);
+    } else {
+        doubtful(s, "value not completely converted", bad);
+    }
+    number_of(number)
+}
+
+/// Where printf writes: standard output, or what a test looks at.
+trait Print {
+    fn text(&mut self, s: &str);
+    /// a byte that was asked for as such, whatever the code page
+    fn byte(&mut self, b: u8);
+    fn fill(&mut self, b: u8, n: usize);
+}
+
+impl Print for Out {
+    fn text(&mut self, s: &str) {
+        Out::text(self, s);
+    }
+    fn byte(&mut self, b: u8) {
+        self.bytes(&[b]);
+    }
+    fn fill(&mut self, b: u8, n: usize) {
+        Out::fill(self, b, n);
+    }
+}
+
+/// The escape at the start of `c` (which is after the backslash), printed; how long it was.
+fn print_escape(c: &[char], out: &mut dyn Print) -> usize {
+    if let Some((b, used)) = byte_escape(c) {
+        out.byte(b);
+        return used;
+    }
+    match c.first() {
+        Some('\\' | '"' | 'a' | 'b' | 'e' | 'f' | 'n' | 'r' | 't' | 'v' | 'u' | 'U') => {
+            let (ch, used) = escape(c);
+            out.text(ch.encode_utf8(&mut [0; 4]));
+            used
         }
-        None => {
-            io::errln(&format!("printf: '{s}': expected a numeric value"));
-            *bad = true;
+        // not an escape: a backslash like those in a path
+        _ => {
+            out.text("\\");
             0
         }
     }
 }
 
-/// One pass over a printf format. Returns true when `\c` said to stop.
-fn format_once(fmt: &[char], args: &[Arg], idx: &mut usize, out: &mut String, bad: &mut bool) -> bool {
+/// What `%b` prints: text with its escapes carried out. True when `\c` said to stop.
+fn print_escaped(s: &str, out: &mut dyn Print) -> bool {
+    let c: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        let plain = c[i..].iter().take_while(|ch| **ch != '\\').count();
+        out.text(&c[i..i + plain].iter().collect::<String>());
+        i += plain;
+        if i < c.len() {
+            if c.get(i + 1) == Some(&'c') {
+                return true;
+            }
+            i += 1 + print_escape(&c[i + 1..], out);
+        }
+    }
+    false
+}
+
+/// `%q`: a word as a Unix shell would have to be given it.
+fn shell_quoted(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "%+,-./:=@_".contains(c)) {
+        s.to_string()
+    } else if s.contains('\'') && !s.contains(['"', '$', '`', '\\', '!']) {
+        format!("\"{s}\"")
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Counts what `%b` prints, for a width.
+struct Length(usize);
+
+impl Print for Length {
+    fn text(&mut self, s: &str) {
+        self.0 += s.chars().count();
+    }
+    fn byte(&mut self, _: u8) {
+        self.0 += 1;
+    }
+    fn fill(&mut self, _: u8, n: usize) {
+        self.0 += n;
+    }
+}
+
+/// One pass over a printf format. True when `\c` said to stop, an error when the format makes no sense.
+fn format_once(fmt: &[char], args: &[Arg], idx: &mut usize, out: &mut dyn Print, bad: &mut bool) -> Result<bool, String> {
     let mut i = 0;
     while i < fmt.len() {
         match fmt[i] {
             '\\' => {
                 if fmt.get(i + 1) == Some(&'c') {
-                    return true;
+                    return Ok(true);
                 }
-                let (ch, used) = escape(&fmt[i + 1..]);
-                out.push(ch);
-                i += 1 + used;
+                i += 1 + print_escape(&fmt[i + 1..], out);
             }
             '%' if fmt.get(i + 1) == Some(&'%') => {
-                out.push('%');
+                out.text("%");
                 i += 2;
             }
             '%' => {
@@ -1554,39 +2498,43 @@ fn format_once(fmt: &[char], args: &[Arg], idx: &mut usize, out: &mut String, ba
                     flags.push(f);
                     i += 1;
                 }
-                let take = |i: &mut usize, idx: &mut usize| -> Option<usize> {
-                    if fmt.get(*i) == Some(&'*') {
+                // digits, or * for an argument; what no program could mean is refused
+                let mut take = |i: &mut usize, what: &str| -> Result<Option<i64>, String> {
+                    let value = if fmt.get(*i) == Some(&'*') {
                         *i += 1;
-                        let v = args.get(*idx).and_then(|a| a.text.trim().parse().ok());
                         *idx += 1;
-                        return v;
+                        args.get(*idx - 1).map(|a| int_arg(Some(&a.text), bad))
+                    } else {
+                        let n = fmt[*i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                        let digits: String = fmt[*i..*i + n].iter().collect();
+                        *i += n;
+                        (n > 0).then(|| digits.parse().unwrap_or(i128::MAX))
+                    };
+                    match value {
+                        None => Ok(None),
+                        Some(v) => i32::try_from(v).map(|v| Some(i64::from(v))).map_err(|_| format!("invalid {what}: '{v}'")),
                     }
-                    let n = fmt[*i..].iter().take_while(|c| c.is_ascii_digit()).count();
-                    let v = fmt[*i..*i + n].iter().collect::<String>().parse().ok();
-                    *i += n;
-                    v
                 };
-                let width = take(&mut i, idx).unwrap_or(0);
+                let width = take(&mut i, "field width")?.unwrap_or(0);
                 let mut prec = None;
                 if fmt.get(i) == Some(&'.') {
                     i += 1;
-                    prec = Some(take(&mut i, idx).unwrap_or(0));
+                    // a negative one is none
+                    prec = usize::try_from(take(&mut i, "precision")?.unwrap_or(0)).ok();
                 }
+                let left = flags.contains('-') || width < 0;
+                let width = width.unsigned_abs() as usize;
                 // length letters mean nothing here
-                while matches!(fmt.get(i), Some('l' | 'h' | 'z' | 'j' | 'q')) {
-                    i += 1;
-                }
-                let Some(&conv) = fmt.get(i) else {
-                    out.extend(&fmt[start..]);
-                    break;
+                let lengths = fmt[i..].iter().take_while(|c| matches!(c, 'l' | 'h' | 'z' | 'j' | 't' | 'L')).count();
+                let Some(&conv) = fmt.get(i + lengths) else {
+                    return Err(format!("{}: invalid conversion specification", fmt[start..].iter().collect::<String>()));
                 };
-                i += 1;
+                i += lengths + 1;
                 let mut arg = || -> Option<&str> {
                     let a = args.get(*idx).map(|a| a.text.as_str());
                     *idx += 1;
                     a
                 };
-                let (left, zero) = (flags.contains('-'), flags.contains('0'));
                 let sign_of = |negative: bool| {
                     if negative {
                         "-"
@@ -1598,21 +2546,49 @@ fn format_once(fmt: &[char], args: &[Arg], idx: &mut usize, out: &mut String, ba
                         ""
                     }
                 };
-                // (sign or prefix, the rest, whether zeros may pad it)
-                let (lead, body, numeric): (String, String, bool) = match conv {
-                    's' | 'b' => {
+                // a number: its sign or prefix, zeros, digits, zeros again, the exponent, and whether the
+                // width may be made up with zeros
+                type Number = (String, usize, String, usize, String, bool);
+                let whole = |lead: &str, digits: String| -> Number {
+                    let digits = if prec == Some(0) && digits == "0" { String::new() } else { digits };
+                    let zeros = prec.unwrap_or(1).saturating_sub(digits.len());
+                    (lead.to_string(), zeros, digits, 0, String::new(), prec.is_none())
+                };
+                let (lead, before, body, after, exponent, numeric): Number = match conv {
+                    's' | 'q' => {
                         let s = arg().unwrap_or("");
-                        let s = if conv == 'b' { unescape(s) } else { s.to_string() };
-                        (String::new(), prec.map_or(s.clone(), |p| s.chars().take(p).collect()), false)
+                        let s = if conv == 'q' { shell_quoted(s) } else { s.to_string() };
+                        (String::new(), 0, prec.map_or(s.clone(), |p| s.chars().take(p).collect()), 0, String::new(), false)
                     }
-                    'c' => (String::new(), arg().and_then(|s| s.chars().next()).map_or(String::new(), |c| c.to_string()), false),
+                    'b' => {
+                        let s = arg().unwrap_or("");
+                        let s: String = prec.map_or(s.to_string(), |p| s.chars().take(p).collect());
+                        let mut length = Length(0);
+                        print_escaped(&s, &mut length);
+                        let pad = width.saturating_sub(length.0);
+                        out.fill(b' ', if left { 0 } else { pad });
+                        if print_escaped(&s, out) {
+                            return Ok(true);
+                        }
+                        out.fill(b' ', if left { pad } else { 0 });
+                        continue;
+                    }
+                    'c' => (
+                        String::new(),
+                        0,
+                        arg().and_then(|s| s.chars().next()).map_or(String::new(), String::from),
+                        0,
+                        String::new(),
+                        false,
+                    ),
                     'd' | 'i' => {
                         let v = int_arg(arg(), bad);
-                        let digits = v.unsigned_abs().to_string();
-                        (sign_of(v < 0).to_string(), format!("{digits:0>w$}", w = prec.unwrap_or(1)), prec.is_none())
+                        let v = limited(v, i128::from(i64::MIN), i128::from(i64::MAX), bad);
+                        whole(sign_of(v < 0), v.unsigned_abs().to_string())
                     }
                     'u' | 'x' | 'X' | 'o' => {
-                        let v = int_arg(arg(), bad) as u64;
+                        let v = int_arg(arg(), bad);
+                        let v = limited(v, -i128::from(u64::MAX), i128::from(u64::MAX), bad) as u64;
                         let digits = match conv {
                             'x' => format!("{v:x}"),
                             'X' => format!("{v:X}"),
@@ -1622,158 +2598,263 @@ fn format_once(fmt: &[char], args: &[Arg], idx: &mut usize, out: &mut String, ba
                         let lead = match conv {
                             'x' if flags.contains('#') && v != 0 => "0x",
                             'X' if flags.contains('#') && v != 0 => "0X",
-                            'o' if flags.contains('#') => "0",
+                            'o' if flags.contains('#') && v != 0 => "0",
                             _ => "",
                         };
-                        (lead.to_string(), format!("{digits:0>w$}", w = prec.unwrap_or(1)), prec.is_none())
+                        whole(lead, digits)
                     }
                     'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
-                        let text = arg().unwrap_or("0");
-                        let v: f64 = text.trim().parse().unwrap_or_else(|_| {
-                            io::errln(&format!("printf: '{text}': expected a numeric value"));
-                            *bad = true;
-                            0.0
-                        });
-                        let p = prec.unwrap_or(6);
-                        let a = v.abs();
-                        let body = match conv {
-                            'f' | 'F' => format!("{a:.p$}"),
-                            'e' | 'E' => c_exp(a, p, conv == 'E'),
-                            _ => c_general(a, p, conv == 'G'),
-                        };
-                        (sign_of(v.is_sign_negative() && v != 0.0).to_string(), body, true)
+                        let v = float_arg(arg(), bad);
+                        let lead = sign_of(v.is_sign_negative() && !v.is_nan()).to_string();
+                        let (p, a) = (prec.unwrap_or(6), v.abs());
+                        let more = p.saturating_sub(DECIMALS);
+                        if !a.is_finite() {
+                            let text = if a.is_nan() { "nan" } else { "inf" };
+                            let text = if conv.is_uppercase() { text.to_uppercase() } else { text.to_string() };
+                            (lead, 0, text, 0, String::new(), false)
+                        } else if matches!(conv, 'f' | 'F') {
+                            (lead, 0, format!("{a:.*}", p - more), more, String::new(), true)
+                        } else if matches!(conv, 'e' | 'E') {
+                            let (digits, exponent) = c_exp(a, p - more, conv == 'E');
+                            (lead, 0, digits, more, exponent, true)
+                        } else {
+                            (lead, 0, c_general(a, p, conv == 'G', flags.contains('#')), 0, String::new(), true)
+                        }
                     }
-                    other => {
-                        out.extend(&fmt[start..i - 1]);
-                        out.push(other);
-                        continue;
-                    }
+                    _ => return Err(format!("{}: invalid conversion specification", fmt[start..i].iter().collect::<String>())),
                 };
-                let len = lead.chars().count() + body.chars().count();
+                let len = lead.chars().count() + before + body.chars().count() + after + exponent.len();
                 let pad = width.saturating_sub(len);
-                if left {
-                    out.push_str(&lead);
-                    out.push_str(&body);
-                    out.push_str(&" ".repeat(pad));
-                } else if zero && numeric {
-                    out.push_str(&lead);
-                    out.push_str(&"0".repeat(pad));
-                    out.push_str(&body);
-                } else {
-                    out.push_str(&" ".repeat(pad));
-                    out.push_str(&lead);
-                    out.push_str(&body);
-                }
+                let zero = flags.contains('0') && numeric && !left;
+                out.fill(b' ', if left || zero { 0 } else { pad });
+                out.text(&lead);
+                out.fill(b'0', before + if zero { pad } else { 0 });
+                out.text(&body);
+                out.fill(b'0', after);
+                out.text(&exponent);
+                out.fill(b' ', if left { pad } else { 0 });
             }
-            c => {
-                out.push(c);
-                i += 1;
+            _ => {
+                let plain = fmt[i..].iter().take_while(|c| !matches!(c, '\\' | '%')).count();
+                out.text(&fmt[i..i + plain].iter().collect::<String>());
+                i += plain;
             }
         }
     }
-    false
+    Ok(false)
 }
 
 pub fn printf(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let args = split(tail);
+    let mut args = split(tail);
+    if args.first().is_some_and(|a| a.text == "--") {
+        args.remove(0);
+    }
     let Some((fmt, rest)) = args.split_first() else {
         return fail(cmd, "missing operand");
     };
     let fmt: Vec<char> = fmt.text.chars().collect();
-    let mut text = String::new();
+    let mut out = Out::new();
     let (mut idx, mut bad) = (0, false);
     loop {
         let before = idx;
         // the format is used again for as long as there are arguments left for it
-        if format_once(&fmt, rest, &mut idx, &mut text, &mut bad) || idx >= rest.len() || idx == before {
-            break;
+        match format_once(&fmt, rest, &mut idx, &mut out, &mut bad) {
+            Err(e) => return out.fail(cmd, &e),
+            Ok(true) => break,
+            Ok(false) if idx == before && idx < rest.len() => {
+                out.flush();
+                io::errln(&format!("{cmd}: warning: ignoring excess arguments, starting with '{}'", rest[idx].text));
+                break;
+            }
+            Ok(false) if idx >= rest.len() || out.stop() => break,
+            Ok(false) => {}
         }
     }
-    Out::new().text(&text);
     i32::from(bad)
 }
 
-/// Words from standard input as xargs splits them: blanks and line ends separate, quotes group. A
-/// backslash is an ordinary character here: paths are full of them.
-fn xargs_words(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut started = false;
-    let mut quote: Option<char> = None;
-    for c in text.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
-            None if c == '"' || c == '\'' => {
-                quote = Some(c);
-                started = true;
-            }
-            None if c.is_whitespace() => {
-                if started {
-                    out.push(std::mem::take(&mut cur));
-                    started = false;
+/// Words from standard input as xargs splits them, each with the number of its line: blanks and line ends
+/// separate, quotes group. A backslash is an ordinary character here: paths are full of them. With `whole` a
+/// line is one word (`-I`). A line that ends in a blank goes on with the next one.
+fn xargs_words(text: &str, whole: bool) -> Result<Vec<(String, usize)>, String> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    let mut line = 0;
+    let mut goes_on = false;
+    for l in text.split_terminator('\n') {
+        let l = l.strip_suffix('\r').unwrap_or(l);
+        let blank = |c: char| matches!(c, ' ' | '\t' | '\x0b' | '\x0c');
+        let before = out.len();
+        let mut cur = String::new();
+        let mut started = false;
+        let mut quote: Option<char> = None;
+        for c in l.chars() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => cur.push(c),
+                None if c == '"' || c == '\'' => {
+                    quote = Some(c);
+                    started = true;
+                }
+                None if blank(c) && !(whole && started) => {
+                    if started {
+                        out.push((std::mem::take(&mut cur), line));
+                        started = false;
+                    }
+                }
+                None => {
+                    cur.push(c);
+                    started = true;
                 }
             }
-            None => {
-                cur.push(c);
-                started = true;
-            }
+        }
+        if let Some(q) = quote {
+            let which = if q == '"' { "double" } else { "single" };
+            return Err(format!(
+                "unmatched {which} quote in '{l}'; quotes are special to xargs: use -0, or -d \"\\n\" for one name a line"
+            ));
+        }
+        if started {
+            out.push((cur, line));
+        }
+        // a line with nothing on it does not count
+        goes_on = !whole && l.ends_with(blank) && (goes_on || out.len() > before);
+        if out.len() > before && !goes_on {
+            line += 1;
         }
     }
-    if started {
-        out.push(cur);
-    }
-    out
+    Ok(out)
 }
 
 pub fn xargs(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let (o, mut command) =
-        match leading(cmd, tail, &["n", "I", "d", "L", "P", "s", "E", "max-args", "delimiter", "max-lines", "max-procs", "replace"]) {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-    let data = match text_of("-") {
+    let (o, mut command) = match leading(
+        cmd,
+        tail,
+        &[
+            "n",
+            "I",
+            "i?",
+            "d",
+            "L",
+            "l?",
+            "P",
+            "s",
+            "E",
+            "a",
+            "max-args",
+            "delimiter",
+            "max-lines?",
+            "max-procs",
+            "max-chars",
+            "replace?",
+            "arg-file",
+        ],
+        // -P is taken as it is: the commands run one after another whatever it says
+        Some("0 null r no-run-if-empty t verbose p interactive x exit"),
+    ) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let number = |names: &[&str], usual: usize| -> Result<Option<usize>, String> {
+        match o.last(names) {
+            None => Ok(None),
+            Some((_, None | Some(""))) => Ok(Some(usual)),
+            Some((n, Some(v))) => match v.trim().parse() {
+                Ok(k) if k > 0 => Ok(Some(k)),
+                _ => Err(format!("invalid number \"{v}\" for -{} option", n[..1].replace('m', "n"))),
+            },
+        }
+    };
+    // how the arguments are dealt out: of these the last one given counts
+    let way = o.last(&["n", "max-args", "L", "l", "max-lines", "I", "i", "replace"]).map(|(n, v)| (n.to_string(), v.map(str::to_string)));
+    let (mut per_run, mut lines, mut replace) = (None, None, None);
+    let checked = (|| -> Result<(), String> {
+        let (n, l, _) = (
+            number(&["n", "max-args"], 1)?,
+            number(&["L", "l", "max-lines"], 1)?,
+            number(&["P", "max-procs"], 1).or_else(|e| {
+                // 0 is as many at once as possible
+                if o.val(&["P", "max-procs"]) == Some("0") {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            })?,
+        );
+        match &way {
+            Some((w, _)) if matches!(w.as_str(), "n" | "max-args") => per_run = n,
+            Some((w, _)) if matches!(w.as_str(), "L" | "l" | "max-lines") => lines = l,
+            Some((_, v)) => replace = Some(v.clone().filter(|v| !v.is_empty()).unwrap_or("{}".to_string())),
+            None => {}
+        }
+        Ok(())
+    })();
+    let size = match checked.and_then(|()| number(&["s", "max-chars"], 1)) {
+        Ok(s) => s,
+        Err(e) => return fail(cmd, &e),
+    };
+    let data = match text_of(o.val(&["a", "arg-file"]).map(to_windows).as_deref().unwrap_or("-")) {
         Ok(d) => d,
         Err(e) => return fail(cmd, &e),
     };
     let text = decode(&data);
-    let replace = o.val(&["I", "replace"]).map(str::to_string);
-    let per_line = replace.is_some() || o.val(&["L", "max-lines"]).is_some();
-    let items: Vec<String> = if o.any(&["0", "null"]) {
-        text.split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect()
-    } else if let Some(d) = o.val(&["d", "delimiter"]) {
-        let d = unescape(d);
-        let mut v: Vec<String> = text.split(d.as_str()).map(|s| s.trim_end_matches('\r').to_string()).collect();
-        if v.last().is_some_and(|s| s.is_empty()) {
-            v.pop();
+    let delimiter = match o.last(&["0", "null", "d", "delimiter"]) {
+        Some(("d" | "delimiter", Some(d))) => {
+            let d = unescape(d);
+            if d.chars().count() != 1 {
+                return fail(cmd, "the delimiter must be a single character");
+            }
+            Some(d)
         }
-        v
-    } else if per_line {
-        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
-    } else {
-        xargs_words(&text)
+        Some(_) => Some("\0".to_string()),
+        None => None,
     };
-    if command.is_empty() {
-        command.push(Arg { text: "echo".to_string(), quoted: false });
+    let mut items: Vec<(String, usize)> = match &delimiter {
+        Some(d) => {
+            let text = if d == "\n" { text.replace("\r\n", "\n") } else { text.into_owned() };
+            text.split_terminator(d.as_str()).enumerate().map(|(i, s)| (s.to_string(), i)).collect()
+        }
+        None => match xargs_words(&text, replace.is_some()) {
+            Ok(v) => v,
+            Err(e) => return fail(cmd, &e),
+        },
+    };
+    if let Some(end) = o.val(&["E"]).filter(|_| delimiter.is_none()) {
+        items.truncate(items.iter().position(|(t, _)| t == end).unwrap_or(items.len()));
     }
-    let Ok(per) = o.num(&["n", "max-args"]) else {
-        return fail(cmd, "invalid number for -n");
-    };
-    let verbose = o.any(&["t", "verbose"]);
+    if command.is_empty() {
+        command.push(Arg::typed("echo"));
+    }
+    let ask = o.any(&["p", "interactive"]);
+    let verbose = ask || o.any(&["t", "verbose"]);
     let mut worst = 0;
+    // false: no more. A command that cannot be run at all will not be the next time either.
     let mut run = |sh: &mut Shell, words: Vec<Arg>| -> bool {
         if verbose {
-            io::errln(&words.iter().map(|a| quote(&a.text)).collect::<Vec<_>>().join(" "));
+            let line = words.iter().map(|a| quote(&a.text)).collect::<Vec<_>>().join(" ");
+            if !ask {
+                io::errln(&line);
+            } else if !confirm_at_keyboard(&format!("{line} ?...")) {
+                return !interrupted();
+            }
         }
-        if run_words(sh, &words) != 0 {
-            worst = 123;
+        match run_exactly(sh, cmd, &words) {
+            Err(code) => {
+                worst = code;
+                return false;
+            }
+            Ok(255) => {
+                worst = 124;
+                fail(cmd, &format!("{}: exited with status 255; aborting", words[0].text));
+                return false;
+            }
+            Ok(0) => {}
+            Ok(_) => worst = 123,
         }
-        !interrupted()
+        !interrupted() && sh.unwind.is_none()
     };
     if let Some(rep) = &replace {
-        for item in &items {
-            let words = command.iter().map(|a| Arg { text: a.text.replace(rep.as_str(), item), quoted: a.quoted }).collect();
-            if !run(sh, words) {
+        for (item, _) in &items {
+            if !run(sh, command.iter().map(|a| a.filled(rep, item)).collect()) {
                 break;
             }
         }
@@ -1786,19 +2867,29 @@ pub fn xargs(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
         return worst;
     }
     // as many arguments at a time as asked for, or as a command line can hold
-    let fixed: usize = command.iter().map(|a| a.text.len() + 3).sum();
+    let room = room_for(sh, &command).min(size.unwrap_or(usize::MAX));
+    // (-s counts each word and what ends it; a command line has quotes around it besides)
+    let each = if size.is_some() { 1 } else { 3 };
+    let fixed: usize = command.iter().map(|a| a.text.len() + each).sum();
     let mut batch: Vec<Arg> = Vec::new();
-    let mut length = fixed;
-    for item in items {
-        if !batch.is_empty() && (per.is_some_and(|n| batch.len() >= n.max(1)) || length + item.len() + 3 > 7800) {
+    let (mut length, mut first_line) = (fixed, 0);
+    for (item, line) in items {
+        let full = length + item.len() + each > room;
+        if full && (batch.is_empty() || o.any(&["x", "exit"])) {
+            return fail(cmd, "argument line too long");
+        }
+        if !batch.is_empty() && (full || per_run.is_some_and(|n| batch.len() >= n) || lines.is_some_and(|n| line >= first_line + n)) {
             let words = command.iter().cloned().chain(std::mem::take(&mut batch)).collect();
             length = fixed;
             if !run(sh, words) {
                 return worst;
             }
         }
-        length += item.len() + 3;
-        batch.push(Arg { text: item, quoted: false });
+        if batch.is_empty() {
+            first_line = line;
+        }
+        length += item.len() + each;
+        batch.push(Arg::given(item));
     }
     if !batch.is_empty() {
         run(sh, command.into_iter().chain(batch).collect());
@@ -1808,47 +2899,71 @@ pub fn xargs(sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// The bytes that base64 text stands for, and whether all of it was right. Groups of four, the last of
+/// which ends in = when it is short of bytes; another text may follow after that, as in joined files.
+fn from_base64(data: &[u8], lenient: bool) -> (Vec<u8>, bool) {
+    let mut bytes = Vec::with_capacity(data.len() / 4 * 3);
+    let (mut bits, mut have, mut padding, mut good) = (0u32, 0, 0, true);
+    for &b in data {
+        let v = match b {
+            b'\r' | b'\n' => continue,
+            b'=' if have + padding >= 2 && have + padding < 4 => {
+                padding += 1;
+                if have + padding == 4 {
+                    // 12 bits of which 8 count, or 18 of which 16 do
+                    bits <<= 6 * padding;
+                    bytes.extend_from_slice(&bits.to_be_bytes()[1..4 - padding]);
+                    (bits, have, padding) = (0, 0, 0);
+                }
+                continue;
+            }
+            _ => B64.iter().position(|c| *c == b),
+        };
+        match v {
+            Some(v) if padding == 0 => {
+                bits = bits << 6 | v as u32;
+                have += 1;
+                if have == 4 {
+                    bytes.extend_from_slice(&bits.to_be_bytes()[1..]);
+                    (bits, have) = (0, 0);
+                }
+            }
+            None if lenient && b != b'=' => {}
+            _ => {
+                good = false;
+                break;
+            }
+        }
+    }
+    // a group that stops short still has whole bytes in it
+    if have > 1 {
+        bits <<= 6 * (4 - have);
+        bytes.extend_from_slice(&bits.to_be_bytes()[1..have]);
+    }
+    (bytes, good && have == 0)
+}
+
 pub fn base64(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["w", "wrap"], Numbers::Flags);
-    let name = inputs(&o.args).remove(0);
-    let data = match slurp(&name) {
+    let o = options!(cmd, tail, &["w", "wrap"], Numbers::Flags, "d D decode i ignore-garbage");
+    let names = inputs(&o.args);
+    if let Some(extra) = names.get(1) {
+        return fail(cmd, &format!("extra operand '{extra}'"));
+    }
+    let wrap = match o.val(&["w", "wrap"]).map(|v| (v, v.trim().parse::<usize>())) {
+        None => 76,
+        Some((_, Ok(n))) => n,
+        Some((v, Err(_))) => return fail(cmd, &format!("invalid wrap size: '{v}'")),
+    };
+    let data = match slurp(&names[0]) {
         Ok(d) => d,
         Err(e) => return fail(cmd, &e),
     };
     let mut out = Out::new();
     if o.any(&["d", "D", "decode"]) {
-        let lenient = o.any(&["i", "ignore-garbage"]);
-        let mut bits = 0u32;
-        let mut have = 0;
-        let mut bytes = Vec::with_capacity(data.len() / 4 * 3);
-        for &b in &data {
-            let v = match b {
-                b'A'..=b'Z' => b - b'A',
-                b'a'..=b'z' => b - b'a' + 26,
-                b'0'..=b'9' => b - b'0' + 52,
-                b'+' | b'-' => 62,
-                b'/' | b'_' => 63,
-                b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
-                _ if lenient => continue,
-                _ => {
-                    out.bytes(&bytes);
-                    return out.fail(cmd, "invalid input");
-                }
-            };
-            bits = bits << 6 | v as u32;
-            have += 6;
-            if have >= 8 {
-                have -= 8;
-                bytes.push((bits >> have) as u8);
-            }
-        }
+        let (bytes, good) = from_base64(&data, o.any(&["i", "ignore-garbage"]));
         out.bytes(&bytes);
-        return 0;
+        return if good { 0 } else { out.fail(cmd, "invalid input") };
     }
-    let Ok(wrap) = o.num(&["w", "wrap"]) else {
-        return fail(cmd, "invalid wrap size");
-    };
-    let wrap = wrap.unwrap_or(76);
     let mut text = Vec::with_capacity(data.len() / 3 * 4 + 4);
     for chunk in data.chunks(3) {
         let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
@@ -1867,107 +2982,326 @@ pub fn base64(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
     0
 }
 
+/// A number as xxd and hexdump take it: 16, 0x10, 020, or with a k or m after it.
+fn offset(s: &str) -> Option<u64> {
+    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return u64::from_str_radix(h, 16).ok();
+    }
+    if s.len() > 1 && s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()) {
+        return u64::from_str_radix(&s[1..], 8).ok();
+    }
+    size(s)
+}
+
+/// What of a file -s and -l leave: the bytes, and where in the file they begin.
+fn section(data: &[u8], skip: u64, len: u64) -> (&[u8], usize) {
+    let from = usize::try_from(skip).unwrap_or(usize::MAX).min(data.len());
+    let end = from.saturating_add(usize::try_from(len).unwrap_or(usize::MAX)).min(data.len());
+    (&data[from..end], from)
+}
+
+fn as_ascii(row: &[u8]) -> String {
+    row.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect()
+}
+
+pub fn hexdump(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
+    let o = options!(cmd, tail, &["n", "s"], Numbers::Flags, "C v");
+    let mut numbers = [u64::MAX, 0];
+    for (k, name) in ["n", "s"].iter().enumerate() {
+        if let Some(v) = o.val(&[name]) {
+            numbers[k] = match offset(v) {
+                Some(n) => n,
+                None => return fail(cmd, &format!("invalid number: '{v}'")),
+            };
+        }
+    }
+    // the files one after another, as if they were one
+    let mut data = Vec::new();
+    let mut r = 0;
+    for name in inputs(&o.args) {
+        match slurp(&name) {
+            Ok(d) => data.extend(d),
+            Err(e) => r = fail(cmd, &e),
+        }
+    }
+    let (data, skip) = section(&data, numbers[1], numbers[0]);
+    let canonical = o.has("C");
+    let mut out = Out::new();
+    let mut prev: Option<&[u8]> = None;
+    let mut starred = false;
+    for (k, row) in data.chunks(16).enumerate() {
+        if row.len() == 16 && prev == Some(row) && !o.has("v") {
+            if !starred {
+                out.line("*");
+                starred = true;
+            }
+            continue;
+        }
+        starred = false;
+        prev = Some(row);
+        let at = skip + k * 16;
+        if canonical {
+            let mut hexes = String::new();
+            for i in 0..16 {
+                hexes.push_str(&row.get(i).map_or("   ".to_string(), |&b| format!("{b:02x} ")));
+                if i == 7 {
+                    hexes.push(' ');
+                }
+            }
+            out.line(&format!("{at:08x}  {hexes} |{}|", as_ascii(row)));
+        } else {
+            let words: Vec<String> =
+                row.chunks(2).map(|p| format!("{:04x}", p[0] as u16 | (*p.get(1).unwrap_or(&0) as u16) << 8)).collect();
+            out.line(&format!("{at:07x} {}", words.join(" ")));
+        }
+        if out.stop() {
+            return r;
+        }
+    }
+    let end = skip + data.len();
+    if end > 0 {
+        out.line(&if canonical { format!("{end:08x}") } else { format!("{end:07x}") });
+    }
+    r
+}
+
+/// Hexadecimal back to bytes. Each piece with the place it is for, which a plain run of digits has not.
+fn from_hex(text: &[u8], plain: bool) -> Vec<(u64, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut run = Vec::new();
+    for (line, _) in Lines::new(text) {
+        let text = decode(line);
+        let (place, digits) = if plain {
+            (0, text.as_ref())
+        } else {
+            // the place, the digits, and after two blanks the characters they stand for
+            let Some((place, rest)) = text.split_once(':') else { continue };
+            let Ok(place) = u64::from_str_radix(place.trim(), 16) else { continue };
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            (place, rest.split_once("  ").map_or(rest, |(h, _)| h))
+        };
+        let d: Vec<u32> = digits.chars().filter(|c| !c.is_whitespace()).map_while(|c| c.to_digit(16)).collect();
+        let bytes = d.as_chunks::<2>().0.iter().map(|p| (p[0] << 4 | p[1]) as u8);
+        if plain {
+            run.extend(bytes);
+        } else {
+            out.push((place, bytes.collect()));
+        }
+    }
+    if plain {
+        out.push((0, run));
+    }
+    out
+}
+
 pub fn xxd(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &["l", "len", "s", "seek", "c", "cols", "g", "groupsize", "n"], Numbers::Flags);
-    let name = inputs(&o.args).remove(0);
-    let mut data = match slurp(&name) {
+    // xxd writes its long names with one dash, and takes as little of them as -ps
+    let args = split(tail).into_iter().map(|a| {
+        let short = match a.text.as_str() {
+            "-autoskip" => "-a",
+            "-bits" => "-b",
+            "-cols" => "-c",
+            "-capitalize" => "-C",
+            "-groupsize" => "-g",
+            "-include" => "-i",
+            "-len" => "-l",
+            "-name" => "-n",
+            "-ps" | "-postscript" | "-plain" => "-p",
+            "-revert" => "-r",
+            "-seek" | "-skip" => "-s",
+            "-upper" | "-uppercase" => "-u",
+            _ => return a,
+        };
+        Arg::typed(short)
+    });
+    let o = match getopt(args.collect(), &["c", "g", "l", "n", "o", "s"], Numbers::Flags, Some("a b C d e i p r u")) {
+        Ok(o) => o,
+        Err(e) => return misused(cmd, &e),
+    };
+    let number = |name: &str, what: &str| match o.val(&[name]) {
+        None => Ok(None),
+        Some(v) => offset(v).map(Some).ok_or_else(|| fail(cmd, &format!("invalid {what}: '{v}'"))),
+    };
+    let names = operands(&o.args);
+    if let Some(extra) = names.get(2) {
+        return fail(cmd, &format!("extra operand '{extra}'"));
+    }
+    let name = names.first().map_or("-", String::as_str);
+    let to_file = names.get(1).filter(|n| *n != "-");
+    let (plain, bits, little, include) = (o.has("p"), o.has("b"), o.has("e"), o.has("i"));
+    if o.has("r") && (bits || little || include) {
+        return fail(cmd, "sorry, cannot revert this type of hexdump");
+    }
+    // a place before the end of the file, or from its start
+    let seek = o.val(&["s"]).unwrap_or("0");
+    let from_end = seek.starts_with('-');
+    let (Ok(cols), Ok(group), Ok(len), Ok(add)) =
+        (number("c", "number of columns"), number("g", "group size"), number("l", "length"), number("o", "offset"))
+    else {
+        return 1;
+    };
+    let Some(seek) = offset(seek.trim_start_matches(['-', '+'])) else {
+        return fail(cmd, &format!("invalid place to start: '{seek}'"));
+    };
+    let data = match slurp(name) {
         Ok(d) => d,
-        Err(e) => return fail(cmd, &e),
+        Err(e) => return fail(cmd, &e).max(2),
     };
     let mut out = Out::new();
-    let hex = |s: &str| -> Option<usize> {
-        match s.strip_prefix("0x") {
-            Some(h) => usize::from_str_radix(h, 16).ok(),
-            None => size(s).map(|v| v as usize),
-        }
-    };
-    if o.any(&["r", "revert"]) {
-        // hexadecimal back to bytes: a plain run of digits, or the lines this command prints
-        let plain = o.any(&["p", "ps", "plain"]);
-        let mut bytes = Vec::new();
-        for (line, _) in Lines::new(&data) {
-            let text = decode(line);
-            let digits = if plain {
-                text.as_ref()
-            } else {
-                let after = text.split_once(':').map_or("", |(_, r)| r);
-                after.split_once("  ").map_or(after, |(h, _)| h)
-            };
-            let d: Vec<u8> = digits.bytes().filter(u8::is_ascii_hexdigit).collect();
-            for pair in d.chunks_exact(2) {
-                bytes.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap_or("0"), 16).unwrap_or(0));
+    if o.has("r") {
+        let pieces = from_hex(&data, plain);
+        return match to_file {
+            None => {
+                let mut at = 0u64;
+                for (place, bytes) in pieces {
+                    let place = place.saturating_add(seek);
+                    if place < at {
+                        return out.fail(cmd, "sorry, cannot seek backwards").max(5);
+                    }
+                    // what is between two places is nothing but zeros; there may be more than memory holds
+                    while at < place && !out.stop() {
+                        let n = (place - at).min(1 << 20);
+                        out.fill(0, n as usize);
+                        at += n;
+                    }
+                    out.bytes(&bytes);
+                    at += bytes.len() as u64;
+                }
+                0
             }
-        }
-        out.bytes(&bytes);
-        return 0;
+            // a file that is there is changed at those places, and only there
+            Some(file) => {
+                use std::io::{Seek, SeekFrom, Write};
+                let written = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(file).and_then(|mut f| {
+                    for (place, bytes) in pieces {
+                        f.seek(SeekFrom::Start(place.saturating_add(seek)))?;
+                        f.write_all(&bytes)?;
+                    }
+                    Ok(())
+                });
+                match written {
+                    Ok(()) => 0,
+                    Err(e) => fail(cmd, &format!("{file}: {}", os_error(e.raw_os_error().unwrap_or(0) as u32))).max(3),
+                }
+            }
+        };
     }
-    let skip = o.val(&["s", "seek"]).and_then(hex).unwrap_or(0).min(data.len());
-    let len = o.val(&["l", "len", "n"]).and_then(hex).unwrap_or(usize::MAX);
-    data.drain(..skip);
-    data.truncate(len);
+    if from_end && seek > data.len() as u64 {
+        return fail(cmd, "sorry, cannot seek that far back").max(4);
+    }
+    let (data, skip) = section(&data, if from_end { data.len() as u64 - seek } else { seek }, len.unwrap_or(u64::MAX));
     let upper = o.has("u");
     let byte = |b: u8| if upper { format!("{b:02X}") } else { format!("{b:02x}") };
-    let ascii = |row: &[u8]| -> String { row.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect() };
-    if cmd == "hexdump" {
-        let canonical = o.has("C");
-        let mut prev: Option<&[u8]> = None;
-        let mut starred = false;
-        for (k, row) in data.chunks(16).enumerate() {
-            if row.len() == 16 && prev == Some(row) {
-                if !starred {
-                    out.line("*");
-                    starred = true;
-                }
-                continue;
-            }
-            starred = false;
-            prev = Some(row);
-            let at = skip + k * 16;
-            if canonical {
-                let mut hexes = String::new();
-                for i in 0..16 {
-                    hexes.push_str(&row.get(i).map_or("   ".to_string(), |&b| format!("{b:02x} ")));
-                    if i == 7 {
-                        hexes.push(' ');
-                    }
-                }
-                out.line(&format!("{at:08x}  {hexes} |{}|", ascii(row)));
-            } else {
-                let words: Vec<String> =
-                    row.chunks(2).map(|p| format!("{:04x}", p[0] as u16 | (*p.get(1).unwrap_or(&0) as u16) << 8)).collect();
-                out.line(&format!("{at:07x} {}", words.join(" ")));
-            }
-            if out.stop() {
-                return 0;
-            }
+    // more columns than this make no readable line, except of digits only
+    let widest = if plain { u64::MAX } else { 256 };
+    let usual = if plain {
+        30
+    } else if include {
+        12
+    } else if bits {
+        6
+    } else {
+        16
+    };
+    let cols = match cols {
+        Some(0) if plain => data.len().max(1),
+        None | Some(0) => usual,
+        Some(n) if n <= widest => usize::try_from(n).unwrap_or(usize::MAX),
+        Some(_) => return fail(cmd, "invalid number of columns (max. 256)."),
+    };
+    let mut page = String::new();
+    let mut show = |line: &str, out: &mut Out| {
+        if to_file.is_some() {
+            page.push_str(line);
+            page.push_str("\r\n");
+        } else {
+            out.line(line);
         }
-        let end = skip + data.len();
-        out.line(&if canonical { format!("{end:08x}") } else { format!("{end:07x}") });
-        return 0;
-    }
-    if o.any(&["p", "ps", "plain"]) {
-        let cols = o.val(&["c", "cols"]).and_then(hex).unwrap_or(30).max(1);
+    };
+    if plain {
         for row in data.chunks(cols) {
-            out.line(&row.iter().map(|&b| byte(b)).collect::<String>());
+            show(&row.iter().map(|&b| byte(b)).collect::<String>(), &mut out);
         }
-        return 0;
-    }
-    let cols = o.val(&["c", "cols"]).and_then(hex).unwrap_or(16).max(1);
-    let group = o.val(&["g", "groupsize"]).and_then(hex).unwrap_or(2);
-    for (k, row) in data.chunks(cols).enumerate() {
-        let mut hexes = String::new();
-        for i in 0..cols {
-            if group > 0 && i % group == 0 {
-                hexes.push(' ');
+    } else if include {
+        // the bytes as a C program takes them, with a name for them when there is one
+        let titled = o.val(&["n"]).or(Some(name).filter(|n| *n != "-")).map(|n| {
+            let t: String = n.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            let t = if t.starts_with(|c: char| c.is_ascii_digit()) { format!("__{t}") } else { t };
+            if o.has("C") {
+                t.to_ascii_uppercase()
+            } else {
+                t
             }
-            hexes.push_str(&row.get(i).map_or("  ".to_string(), |&b| byte(b)));
+        });
+        if let Some(t) = &titled {
+            show(&format!("unsigned char {t}[] = {{"), &mut out);
         }
-        out.line(&format!("{:08x}:{hexes}  {}", skip + k * cols, ascii(row)));
-        if out.stop() {
-            break;
+        let rows = data.chunks(cols).count();
+        for (k, row) in data.chunks(cols).enumerate() {
+            let cells: Vec<String> = row.iter().map(|&b| format!("0{}{}", if upper { 'X' } else { 'x' }, byte(b))).collect();
+            show(&format!("  {}{}", cells.join(", "), if k + 1 < rows { "," } else { "" }), &mut out);
+        }
+        if let Some(t) = &titled {
+            show("};", &mut out);
+            let length = if o.has("C") { "LEN" } else { "len" };
+            show(&format!("unsigned int {t}_{length} = {};", data.len()), &mut out);
+        }
+    } else {
+        let usual = match (little, bits) {
+            (true, _) => 4,
+            (_, true) => 1,
+            _ => 2,
+        };
+        let group = match group {
+            None => usual,
+            Some(0) => cols,
+            Some(n) => usize::try_from(n).unwrap_or(usize::MAX).min(cols),
+        };
+        if little && !group.is_power_of_two() {
+            return fail(cmd, "number of octets per group must be a power of 2 with -e.");
+        }
+        let blank = if bits { " ".repeat(8) } else { "  ".to_string() };
+        let one = |b: Option<&u8>| b.map_or(blank.clone(), |&b| if bits { format!("{b:08b}") } else { byte(b) });
+        let rows = data.chunks(cols).count();
+        let mut zeros = 0;
+        for (k, row) in data.chunks(cols).enumerate() {
+            // -a: lines of nothing but zeros, except the first of them and the last line
+            if o.has("a") && row.iter().all(|&b| b == 0) && k + 1 < rows {
+                zeros += 1;
+                if zeros > 1 {
+                    if zeros == 2 {
+                        show("*", &mut out);
+                    }
+                    continue;
+                }
+            } else {
+                zeros = 0;
+            }
+            let mut line = String::new();
+            for start in (0..cols).step_by(group) {
+                line.push(' ');
+                let cells = (start..(start + group).min(cols)).map(|i| one(row.get(i)));
+                if little {
+                    // the bytes of a group from the last to the first, as a number of that size reads
+                    let mut cells: Vec<String> = (start..start + group).map(|i| one(row.get(i))).collect();
+                    cells.reverse();
+                    line.extend(cells);
+                } else {
+                    line.extend(cells);
+                }
+            }
+            let at = ((skip + k * cols) as u64).wrapping_add(add.unwrap_or(0));
+            let at = if o.has("d") { format!("{at:08}") } else { format!("{at:08x}") };
+            show(&format!("{at}:{line}  {}", as_ascii(row)), &mut out);
+            if out.stop() {
+                break;
+            }
         }
     }
-    0
+    match to_file.map(|f| replace_file(f, page.as_bytes())) {
+        Some(Err(e)) => fail(cmd, &e).max(3),
+        _ => 0,
+    }
 }
 
 /// A file's checksum through the Windows crypto library, as lower-case hexadecimal.
@@ -1992,14 +3326,12 @@ fn checksum(algorithm: &str, name: &str) -> Result<String, String> {
     }
     let mut src = Source::open(name, false)?;
     unsafe {
-        let (open, create, feed, finish, destroy, close): (Open, Create, Data, Finish, Destroy, Close) = (
-            std::mem::transmute(ptrs[0]),
-            std::mem::transmute(ptrs[1]),
-            std::mem::transmute(ptrs[2]),
-            std::mem::transmute(ptrs[3]),
-            std::mem::transmute(ptrs[4]),
-            std::mem::transmute(ptrs[5]),
-        );
+        let open = std::mem::transmute::<*const std::ffi::c_void, Open>(ptrs[0]);
+        let create = std::mem::transmute::<*const std::ffi::c_void, Create>(ptrs[1]);
+        let feed = std::mem::transmute::<*const std::ffi::c_void, Data>(ptrs[2]);
+        let finish = std::mem::transmute::<*const std::ffi::c_void, Finish>(ptrs[3]);
+        let destroy = std::mem::transmute::<*const std::ffi::c_void, Destroy>(ptrs[4]);
+        let close = std::mem::transmute::<*const std::ffi::c_void, Close>(ptrs[5]);
         let (mut alg, mut hash) = (0isize, 0isize);
         if open(&mut alg, w(algorithm).as_ptr(), null(), 0) != 0 {
             return Err(format!("{algorithm} is not available"));
@@ -2008,38 +3340,94 @@ fn checksum(algorithm: &str, name: &str) -> Result<String, String> {
             close(alg, 0);
             return Err(format!("{algorithm} is not available"));
         }
-        while let Some(chunk) = src.chunk() {
-            feed(hash, chunk.as_ptr(), chunk.len() as u32, 0);
+        let mut status = 0;
+        while let Some(chunk) = src.chunk().filter(|_| status == 0) {
+            status = feed(hash, chunk.as_ptr(), chunk.len() as u32, 0);
         }
-        let len = match algorithm {
-            "MD5" => 16,
-            "SHA1" => 20,
-            "SHA256" => 32,
-            _ => 64,
-        };
+        let len = digest_size(algorithm);
         let mut digest = [0u8; 64];
-        let status = finish(hash, digest.as_mut_ptr(), len as u32, 0);
+        if status == 0 {
+            status = finish(hash, digest.as_mut_ptr(), len as u32, 0);
+        }
         destroy(hash);
         close(alg, 0);
-        if status != 0 {
+        // a file that could be read only in part has no checksum
+        if let Some(e) = src.error() {
+            return Err(e);
+        }
+        if status != 0 || interrupted() {
             return Err(format!("{name}: could not be hashed"));
         }
         Ok(digest[..len].iter().map(|b| format!("{b:02x}")).collect())
     }
 }
 
+/// How many bytes a checksum has.
+fn digest_size(algorithm: &str) -> usize {
+    match algorithm {
+        "MD5" => 16,
+        "SHA1" => 20,
+        "SHA256" => 32,
+        _ => 64,
+    }
+}
+
+/// A line of a list of checksums: `hash  name`, `hash *name`, `\hash  na\\me` where the name was written
+/// with escapes, or `MD5 (name) = hash`. None for a line that is none of these for this algorithm.
+fn checksum_line(algorithm: &str, line: &str) -> Option<(String, String)> {
+    let hash = |h: &str| h.len() == 2 * digest_size(algorithm) && h.bytes().all(|b| b.is_ascii_hexdigit());
+    let t = line.trim_start_matches([' ', '\t']);
+    if let Some((name, h)) = t.strip_prefix(algorithm).and_then(|r| r.trim_start().strip_prefix('(')).and_then(|r| r.rsplit_once(") = ")) {
+        return hash(h).then(|| (h.to_string(), name.to_string()));
+    }
+    let (escaped, t) = match t.strip_prefix('\\') {
+        Some(rest) => (true, rest),
+        None => (false, t),
+    };
+    let (h, name) = t.split_once(' ').filter(|(h, _)| hash(h))?;
+    let name = name.strip_prefix([' ', '*']).unwrap_or(name);
+    if name.is_empty() {
+        return None;
+    }
+    let name = if escaped { name.replace("\\\\", "\0").replace("\\n", "\n").replace('\0', "\\") } else { name.to_string() };
+    Some((h.to_string(), name))
+}
+
 pub fn hashsum(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
-    let o = options!(cmd, tail, &[], Numbers::Flags);
+    // -t: files are read as they are in any case, and so is -b but for the star in front of the name
+    let o = options!(cmd, tail, &[], Numbers::Flags, "c check b binary t text q quiet s status w warn strict ignore-missing tag z zero");
     let algorithm = match cmd {
         "md5sum" => "MD5",
         "sha1sum" => "SHA1",
         "sha256sum" => "SHA256",
         _ => "SHA512",
     };
+    let check = o.any(&["c", "check"]);
+    for (names, for_check) in [
+        (&["q", "quiet"][..], true),
+        (&["s", "status"], true),
+        (&["w", "warn"], true),
+        (&["strict"], true),
+        (&["ignore-missing"], true),
+        (&["tag"], false),
+        (&["b", "binary"], false),
+        (&["t", "text"], false),
+        (&["z", "zero"], false),
+    ] {
+        if check != for_check && o.any(names) {
+            let long = names[names.len() - 1];
+            return fail(
+                cmd,
+                &format!("the --{long} option is meaningful only when {} checksums", if check { "computing" } else { "verifying" }),
+            );
+        }
+    }
     let mut out = Out::new();
     let mut r = 0;
-    if o.any(&["c", "check"]) {
-        let mut wrong = 0;
+    if check {
+        let status = o.any(&["s", "status"]);
+        let quiet = status || o.any(&["q", "quiet"]);
+        let plural = |n: usize, one: &str, more: &str| format!("WARNING: {n} {}", if n == 1 { one } else { more });
         for list in inputs(&o.args) {
             let data = match text_of(&list) {
                 Ok(d) => d,
@@ -2048,32 +3436,78 @@ pub fn hashsum(_sh: &mut Shell, cmd: &str, tail: &str) -> i32 {
                     continue;
                 }
             };
-            for (line, _) in Lines::new(&data) {
-                let text = decode(line);
-                let Some((want, name)) = text.split_once(' ') else { continue };
-                let name = name.trim_start_matches([' ', '*']);
-                match checksum(algorithm, &to_windows(name)) {
-                    Ok(got) if got.eq_ignore_ascii_case(want.trim()) => out.line(&format!("{name}: OK")),
+            let (mut good, mut malformed, mut unread, mut wrong, mut matched) = (0, 0, 0, 0, 0);
+            for (k, (line, _)) in Lines::new(&data).enumerate() {
+                if line.is_empty() || line.starts_with(b"#") {
+                    continue;
+                }
+                let Some((want, name)) = checksum_line(algorithm, &decode(line)) else {
+                    malformed += 1;
+                    if o.any(&["w", "warn"]) {
+                        out.fail(cmd, &format!("{list}: {}: improperly formatted {algorithm} checksum line", k + 1));
+                    }
+                    continue;
+                };
+                good += 1;
+                let file = to_windows(&name);
+                if o.has("ignore-missing") && name != "-" && !exists(&file) {
+                    continue;
+                }
+                match checksum(algorithm, &file) {
+                    Ok(got) if got.eq_ignore_ascii_case(&want) => {
+                        matched += 1;
+                        if !quiet {
+                            out.line(&format!("{name}: OK"));
+                        }
+                    }
                     Ok(_) => {
-                        out.line(&format!("{name}: FAILED"));
                         wrong += 1;
+                        if !status {
+                            out.line(&format!("{name}: FAILED"));
+                        }
                     }
                     Err(e) => {
+                        unread += 1;
                         out.fail(cmd, &e);
-                        out.line(&format!("{name}: FAILED open or read"));
-                        wrong += 1;
+                        if !status {
+                            out.line(&format!("{name}: FAILED open or read"));
+                        }
                     }
                 }
+                if out.stop() {
+                    return 1;
+                }
             }
-        }
-        if wrong > 0 {
-            r = out.fail(cmd, &format!("WARNING: {wrong} computed checksum{} did NOT match", if wrong == 1 { "" } else { "s" }));
+            if good == 0 {
+                r = out.fail(cmd, &format!("{list}: no properly formatted {algorithm} checksum lines found"));
+                continue;
+            }
+            if !status {
+                let lines = [
+                    (malformed, "line is improperly formatted", "lines are improperly formatted"),
+                    (unread, "listed file could not be read", "listed files could not be read"),
+                    (wrong, "computed checksum did NOT match", "computed checksums did NOT match"),
+                ];
+                for (n, one, more) in lines.into_iter().filter(|l| l.0 > 0) {
+                    out.fail(cmd, &plural(n, one, more));
+                }
+            }
+            if o.has("ignore-missing") && matched + wrong + unread == 0 {
+                r = out.fail(cmd, &format!("{list}: no file was verified"));
+            }
+            if wrong + unread > 0 || (malformed > 0 && o.has("strict")) {
+                r = 1;
+            }
         }
         return r;
     }
+    let star = if o.last(&["b", "binary", "t", "text"]).is_some_and(|(n, _)| n.starts_with('b')) { '*' } else { ' ' };
     for name in inputs(&o.args) {
         match checksum(algorithm, &name) {
-            Ok(hex) => out.line(&format!("{hex}  {name}")),
+            Ok(hex) => {
+                out.text(&if o.has("tag") { format!("{algorithm} ({name}) = {hex}") } else { format!("{hex} {star}{name}") });
+                out.bytes(if o.any(&["z", "zero"]) { b"\0" } else { b"\r\n" });
+            }
             Err(e) => r = out.fail(cmd, &e),
         }
         if out.stop() {
@@ -2089,18 +3523,35 @@ mod tests {
 
     #[test]
     fn printf_formats() {
-        let run = |fmt: &str, args: &[&str]| -> String {
+        struct Page(Vec<u8>);
+        impl Print for Page {
+            fn text(&mut self, s: &str) {
+                self.0.extend_from_slice(s.as_bytes());
+            }
+            fn byte(&mut self, b: u8) {
+                self.0.push(b);
+            }
+            fn fill(&mut self, b: u8, n: usize) {
+                // more than a test wants to hold is only counted
+                let shown = if n > 1000 { format!("<{n}>").into_bytes() } else { vec![b; n] };
+                self.0.extend(shown);
+            }
+        }
+        let run_bytes = |fmt: &str, args: &[&str]| -> Vec<u8> {
             let fmt: Vec<char> = fmt.chars().collect();
-            let args: Vec<Arg> = args.iter().map(|a| Arg { text: a.to_string(), quoted: false }).collect();
-            let (mut out, mut idx, mut bad) = (String::new(), 0, false);
+            let args: Vec<Arg> = args.iter().map(|a| Arg::typed(a)).collect();
+            let (mut out, mut idx, mut bad) = (Page(Vec::new()), 0, false);
             loop {
                 let before = idx;
-                if format_once(&fmt, &args, &mut idx, &mut out, &mut bad) || idx >= args.len() || idx == before {
-                    break;
+                match format_once(&fmt, &args, &mut idx, &mut out, &mut bad) {
+                    Err(e) => out.0.extend(e.bytes()),
+                    Ok(false) if idx < args.len() && idx > before => continue,
+                    Ok(_) => {}
                 }
+                return out.0;
             }
-            out
         };
+        let run = |fmt: &str, args: &[&str]| String::from_utf8(run_bytes(fmt, args)).unwrap();
         assert_eq!(run("%s-%d\\n", &["a", "5"]), "a-5\n");
         // a doubled backslash is one backslash, and what follows it is plain text
         assert_eq!(run("a\\tb\\\\n", &[]), "a\tb\\n");
@@ -2115,6 +3566,80 @@ mod tests {
         assert_eq!(run("%b", &["a\\tb"]), "a\tb");
         assert_eq!(run("%d", &["0x10"]), "16");
         assert_eq!(run("\\x41\\101\\u00e9", &[]), "AA\u{e9}");
+        // widths and precisions that are past what Rust formats
+        assert_eq!(run("%70000d|%-70000s|%070000d", &["1", "a", "-1"]), "<69999>1|a<69999>|-<69998>1");
+        assert_eq!(run("%.70000d", &["5"]), "<69999>5");
+        let digits = run("%.70000f", &["0.5"]);
+        assert!(digits.starts_with("0.5000") && digits.ends_with("<68900>"), "{}", digits.len());
+        assert!(run("%.70000e", &["1500"]).ends_with("<68900>e+03"));
+        assert_eq!(run("%.70000g", &["0.5"]), "0.5");
+        assert_eq!(run("%99999999999999s", &["a"]), "invalid field width: '99999999999999'");
+        assert_eq!(run("%.99999999999999f", &["1"]), "invalid precision: '99999999999999'");
+        assert_eq!(run("%*d|%*d|%.*f", &["5", "1", "-5", "1", "2", "1.005"]), "    1|1    |1.00");
+        // bytes are bytes, and text is text
+        assert_eq!(run_bytes("\\xff\\200%b", &["\\0303\\0251"]), b"\xff\x80\xc3\xa9");
+        assert_eq!(run("%b|%b", &["a\\cb", "c"]), "a");
+        assert_eq!(run("C:\\dir\\w", &[]), "C:\\dir\\w");
+        assert_eq!(
+            run("%d %u %x", &["99999999999999999999", "18446744073709551615", "-1"]),
+            "9223372036854775807 18446744073709551615 ffffffffffffffff"
+        );
+        assert_eq!(run("%d|%d|%.1f|%d", &["12abc", "x", "1.5z", "'A"]), "12|0|1.5|65");
+        assert_eq!(run("%f %E %05.1f %g", &["inf", "nan", "-inf", "-0"]), "inf NAN  -inf -0");
+        assert_eq!(run("%.0d|%#o|%#g|%+.3d", &["0", "8", "1", "7"]), "|010|1.00000|+007");
+        assert_eq!(run("a%y", &["1"]), "a%y: invalid conversion specification");
+        assert_eq!(run("a%", &[]), "a%: invalid conversion specification");
+        assert_eq!(run("%q %q %q %q", &["ab", "a b", "", "it's"]), "ab 'a b' '' \"it's\"");
+    }
+
+    #[test]
+    fn base64_is_strict() {
+        let good = |s: &str| from_base64(s.as_bytes(), false);
+        assert_eq!(good("YWJj\r\nZA=="), (b"abcd".to_vec(), true));
+        assert_eq!(good("YWI="), (b"ab".to_vec(), true));
+        // texts one after another
+        assert_eq!(good("YQ==\nYg=="), (b"ab".to_vec(), true));
+        // cut short, wrong characters, something after the end
+        assert_eq!(good("YWJjZA"), (b"abcd".to_vec(), false));
+        assert_eq!(good("YWJjZ"), (b"abc".to_vec(), false));
+        assert_eq!(good("YWJj*"), (b"abc".to_vec(), false));
+        assert_eq!(good("YQ=b"), (b"a".to_vec(), false));
+        assert!(!good("=").1);
+        assert!(!good("YQ=").1);
+        assert_eq!(from_base64(b"Y W*Jj", true), (b"abc".to_vec(), true));
+    }
+
+    #[test]
+    fn hexadecimal_back() {
+        let lines = b"00000003: 6162 63  abc\n00000010: 0a 0b  ..\nnot a line\n";
+        assert_eq!(from_hex(lines, false), [(3, b"abc".to_vec()), (16, b"\x0a\x0b".to_vec())]);
+        assert_eq!(from_hex(b"61 62\n6\n63", true), [(0, b"abc".to_vec())]);
+        assert_eq!(
+            [offset("0x10"), offset("020"), offset("1k"), offset("0"), offset("x")],
+            [Some(16), Some(16), Some(1024), Some(0), None]
+        );
+        assert_eq!(section(b"abcdef", 2, 3), (&b"cde"[..], 2));
+        assert_eq!(section(b"abc", u64::MAX, u64::MAX), (&b""[..], 3));
+    }
+
+    #[test]
+    fn lists_of_checksums() {
+        let h = "900150983cd24fb0d6963f7d28e17f72";
+        let line = |s: &str| checksum_line("MD5", s).map(|x| x.1);
+        assert_eq!(line(&format!("{h}  a b")).as_deref(), Some("a b"));
+        assert_eq!(line(&format!("{h} *x")).as_deref(), Some("x"));
+        assert_eq!(line(&format!("\\{h}  a\\\\b")).as_deref(), Some("a\\b"));
+        assert_eq!(line(&format!("MD5 (a (1)) = {h}")).as_deref(), Some("a (1)"));
+        for bad in [format!("{h}0  a"), h.to_string(), format!("{h}  "), format!("SHA1 (a) = {h}"), "text".to_string()] {
+            assert_eq!(line(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn seq_formats() {
+        let one = |f: &str| one_number(&f.chars().collect::<Vec<_>>());
+        assert!(one("%05.2f%%").is_ok() && one("a%gb").is_ok());
+        assert!(one("%d").is_err() && one("a").is_err() && one("%f%f").is_err() && one("%5").is_err());
     }
 
     #[test]
@@ -2125,7 +3650,17 @@ mod tests {
         assert_eq!(number(b"1e3", true), 1000.0);
         assert_eq!(number(b"2.5E-1x", true), 0.25);
         assert_eq!(number(b"7e", true), 7.0);
-        assert_eq!(human_number(b"2K"), 2048.0);
+        assert_eq!(number(b"+5", false), 0.0);
+        assert!(human_number(b"1023M") < human_number(b"1G") && human_number(b"-2K") < human_number(b"-1K"));
+        assert!(human_number(b"0K") < human_number(b"0.5") && human_number(b"900") < human_number(b"1K"));
+        assert_eq!((month(b" march 3"), month(b"DEC"), month(b"x"), month(b"maybe")), (3.0, 12.0, 0.0, 5.0));
+        // numbers that are one and the same to a floating-point number
+        assert_eq!(exact_cmp(b"9007199254740993", b"9007199254740992"), Ordering::Greater);
+        assert_eq!(exact_cmp(b"-9007199254740993", b"-9007199254740992"), Ordering::Less);
+        assert_eq!(exact_cmp(b" 007.50", b"7.5x"), Ordering::Equal);
+        assert_eq!(exact_cmp(b"-0", b"0.0"), Ordering::Equal);
+        let general = [&b"abc"[..], b"nan", b"-inf", b"-1e300", b"7e", b"1e3", b"+inf"].map(general_number);
+        assert!(general.windows(2).all(|w| w[0].total_cmp(&w[1]) == Ordering::Less));
         assert_eq!(version_cmp(b"file2", b"file10"), Ordering::Less);
         assert_eq!(version_cmp(b"a1.02", b"a1.2"), Ordering::Equal);
         assert_eq!(version_cmp(b"a", b"ab"), Ordering::Less);
@@ -2135,19 +3670,51 @@ mod tests {
         assert_eq!(key_of(b"a:b:c", &k, Some(b":")), b"b");
         let k = parse_key("2", &KeyOpts::default()).unwrap();
         assert_eq!(key_of(b"a:b:c", &k, Some(b":")), b"b:c");
-        assert!(parse_key("0", &KeyOpts::default()).is_none());
+        for bad in ["0", "1,0", "1.0", "1x", "a", "1,2q", ""] {
+            assert!(parse_key(bad, &KeyOpts::default()).is_none(), "{bad}");
+        }
+        // blanks count as characters of a field, unless -b says they do not
+        let k = parse_key("2.2", &KeyOpts::default()).unwrap();
+        assert_eq!(key_of(b"a  bc", &k, None), b" bc");
+        let k = parse_key("2.2b", &KeyOpts::default()).unwrap();
+        assert_eq!(key_of(b"a  bc", &k, None), b"c");
+        let k = parse_key("1.18446744073709551615,2.18446744073709551615", &KeyOpts::default()).unwrap();
+        assert_eq!(key_of(b"a b", &k, None), b"");
+        let d = KeyOpts { dictionary: true, ..Default::default() };
+        assert_eq!((d.filter(b"a-b c"), d.filter(b"ab c")), (Some(b"ab c".to_vec()), None));
     }
 
     #[test]
     fn sets_and_ranges() {
-        assert_eq!(tr_set("a-e"), ['a', 'b', 'c', 'd', 'e']);
-        assert_eq!(tr_set("\\n\\t"), ['\n', '\t']);
-        assert_eq!(tr_set("[:digit:]").len(), 10);
-        assert_eq!(tr_set("a-"), ['a', '-']);
+        let set = |s: &str| tr_set(s, false).unwrap().chars;
+        assert_eq!(set("a-e"), ['a', 'b', 'c', 'd', 'e']);
+        assert_eq!(set("\\n\\t"), ['\n', '\t']);
+        assert_eq!(set("[:digit:]").len(), 10);
+        assert_eq!(set("a-"), ['a', '-']);
+        assert_eq!(set("[=a=]b"), ['a', 'b']);
+        let bytes = tr_set("\\200-\\377", false).unwrap();
+        assert!(bytes.chars.len() == 128 && !bytes.wide && tr_set("\u{e9}", false).unwrap().wide);
+        assert_eq!(tr_set("x[a*3][b*]y", true).unwrap().chars, ['x', 'a', 'a', 'a', 'y']);
+        assert_eq!(tr_set("x[b*]y", true).unwrap().filler, Some((1, 'b')));
+        assert_eq!(set("[a*3]"), ['[', 'a', '*', '3', ']']);
+        assert!(tr_set("z-a", false).is_err() && tr_set("[:no:]", false).is_err() && tr_set("[a*x]", true).is_err());
         assert_eq!(ranges("1,3-5,7-"), Some(vec![(1, 1), (3, 5), (7, usize::MAX)]));
         assert_eq!(ranges("-3"), Some(vec![(1, 3)]));
-        assert_eq!(ranges("0"), None);
-        assert_eq!(xargs_words("a \"b c\" 'd e'\r\nC:\\x\\y"), ["a", "b c", "d e", "C:\\x\\y"]);
-        assert_eq!(line_ends(b"a\nbc\nd"), [2, 5, 6]);
+        assert_eq!(ranges("5,1-2,2-3,4"), Some(vec![(1, 3), (4, 4), (5, 5)]));
+        for bad in ["0", "", "-", "3-1", "1,,2", "x", "1-+2"] {
+            assert_eq!(ranges(bad), None, "{bad}");
+        }
+        assert_eq!(other_than(&[(2, 3), (5, usize::MAX)]), [(1, 1), (4, 4)]);
+        assert_eq!(other_than(&[(1, 1), (3, 3)]), [(2, 2), (4, usize::MAX)]);
+        let words = |text: &str, whole: bool| -> Vec<(String, usize)> { xargs_words(text, whole).unwrap() };
+        let at = |list: &[(&str, usize)]| -> Vec<(String, usize)> { list.iter().map(|(t, n)| (t.to_string(), *n)).collect() };
+        assert_eq!(words("a \"b c\" 'd e'\r\nC:\\x\\y", false), at(&[("a", 0), ("b c", 0), ("d e", 0), ("C:\\x\\y", 1)]));
+        // a blank at the end of a line joins the next to it; empty lines do not count
+        assert_eq!(words("a \nb\n\n\nc", false), at(&[("a", 0), ("b", 0), ("c", 1)]));
+        assert_eq!(words("  a b \n\nc d", true), at(&[("a b ", 0), ("c d", 1)]));
+        // a no-break space is part of a name
+        assert_eq!(words("a\u{a0}b \"\"", false), at(&[("a\u{a0}b", 0), ("", 0)]));
+        assert!(xargs_words("it's", false).is_err());
+        assert_eq!(line_ends(b"a\nbc\nd", b'\n'), [2, 5, 6]);
     }
 }

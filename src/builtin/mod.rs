@@ -161,6 +161,8 @@ pub fn run(sh: &mut Shell, cmd: &Cmd, args: &str) -> i32 {
 pub struct Args {
     /// lower-case, without the slash: "s", "a:-h", "-y"
     pub switches: Vec<String>,
+    /// the same switches as they were typed, for messages that quote them
+    pub raw: Vec<String>,
     pub operands: Vec<String>,
 }
 
@@ -168,14 +170,10 @@ impl Args {
     pub fn has(&self, s: &str) -> bool {
         self.switches.iter().any(|x| x == s)
     }
-    /// The value of a switch that takes one, e.g. `/a:h` or `/ah` -> "h".
-    pub fn value(&self, letter: char) -> Option<&str> {
-        self.switches.iter().rev().find(|x| x.starts_with(letter)).map(|x| x[1..].trim_start_matches(':'))
-    }
 }
 
 pub fn parse_args(sh: &Shell, s: &str, valid: &str) -> Args {
-    let mut a = Args { switches: Vec::new(), operands: Vec::new() };
+    let mut a = Args { switches: Vec::new(), raw: Vec::new(), operands: Vec::new() };
     // words first (quotes respected), so a Linux-style path can be recognised whole
     let mut words: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -209,6 +207,7 @@ pub fn parse_args(sh: &Shell, s: &str, valid: &str) -> Args {
         let mut flush = |piece: &mut String, is_switch: bool| {
             if is_switch {
                 a.switches.push(piece.to_ascii_lowercase());
+                a.raw.push(piece.clone());
             } else if !piece.is_empty() {
                 a.operands.push(std::mem::take(piece));
             }
@@ -287,6 +286,11 @@ fn drive_of(p: &str) -> &str {
     }
 }
 
+/// Is the path on a drive letter that nothing is behind?
+pub fn no_such_drive(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':') && unsafe { GetDriveTypeW(w(&format!("{}\\", drive_of(path))).as_ptr()) } == 1
+}
+
 fn path_error() -> i32 {
     let code = last_error();
     errln(&error_text(match code {
@@ -299,10 +303,36 @@ fn path_error() -> i32 {
 /// Change directory. Without `change_drive`, a path on another drive only sets that drive's remembered
 /// directory, as cmd does.
 pub fn do_cd(sh: &mut Shell, path: &str, change_drive: bool) -> i32 {
-    let full = full_path(path);
+    let mut full = full_path(path);
     if full.starts_with("\\\\") {
         errln(&format!("'{full}'\r\nCMD does not support UNC paths as current directories."));
         return 1;
+    }
+    if !path.is_empty() && no_such_drive(&full) {
+        errln(&error_text(ERROR_INVALID_DRIVE));
+        return 1;
+    }
+    // `cd su*` goes to the first thing that matches, if that is a folder
+    if files::has_wild(&full) {
+        let mut found = String::new();
+        for (i, part) in full.split('\\').enumerate() {
+            if i > 0 {
+                found.push('\\');
+            }
+            if !files::has_wild(part) {
+                found.push_str(part);
+                continue;
+            }
+            match Find::new(&format!("{found}{part}")).and_then(|mut matches| matches.next().ok_or(ERROR_FILE_NOT_FOUND)) {
+                Ok(first) => found.push_str(&first.name),
+                Err(code) => {
+                    let code = if code == ERROR_FILE_NOT_FOUND { ERROR_INVALID_NAME } else { ERROR_PATH_NOT_FOUND };
+                    errln(&error_text(code));
+                    return 1;
+                }
+            }
+        }
+        full = full_path(&found);
     }
     match attrs(&full) {
         Some(a) if a & FILE_ATTRIBUTE_DIRECTORY != 0 => {}
@@ -348,6 +378,10 @@ fn cd(sh: &mut Shell, args: &str) -> i32 {
     }
     let mut path = strip_quotes(a).trim_end().to_string();
     if path.is_empty() {
+        if change_drive {
+            errln(&error_text(ERROR_INVALID_NAME));
+            return 1;
+        }
         outln(&cwd());
         return 0;
     }
@@ -369,6 +403,10 @@ fn cd(sh: &mut Shell, args: &str) -> i32 {
     }
     // "D:" alone shows that drive's current directory
     if path.len() == 2 && path.ends_with(':') {
+        if no_such_drive(&path) {
+            errln(&error_text(ERROR_INVALID_DRIVE));
+            return 1;
+        }
         outln(&full_path(&path));
         return 0;
     }
@@ -385,7 +423,9 @@ pub fn change_drive(sh: &mut Shell, letter: char) -> i32 {
     if !ok {
         let code = last_error();
         errln(&error_text(if code == ERROR_NOT_READY { code } else { ERROR_INVALID_DRIVE }));
-        sh.errorlevel = 1;
+        if sh.calling {
+            sh.errorlevel = 1;
+        }
         return 1;
     }
     sh.prev_dir = Some(cur);
@@ -595,13 +635,18 @@ fn keys(_: &mut Shell, args: &str) -> i32 {
 
 fn verify(sh: &mut Shell, args: &str) -> i32 {
     let t = args.trim();
+    let mut words = t.split_whitespace();
     if t.is_empty() {
         outln(if sh.verify { "VERIFY is on." } else { "VERIFY is off." });
     } else if t.eq_ignore_ascii_case("on") {
         sh.verify = true;
     } else if t.eq_ignore_ascii_case("off") {
         sh.verify = false;
-    } else {
+    } else if t.contains('/') {
+        errln(files::SYNTAX);
+        return 1;
+    } else if !words.next().is_some_and(|word| word.eq_ignore_ascii_case("on") || word.eq_ignore_ascii_case("off")) {
+        // (with more words after it ON or OFF does nothing at all)
         errln("An incorrect parameter was\r\nentered for the command.");
         return 1;
     }
@@ -685,17 +730,15 @@ fn goto(sh: &mut Shell, args: &str) -> i32 {
     if sh.batch.last().is_some_and(|b| b.jump_failed) {
         return 1;
     }
+    if !sh.in_batch() {
+        return 1; // nowhere to go, and nothing is said about it
+    }
     let label = args.trim_start_matches(is_delim).split(is_delim).next().unwrap_or("");
     if label.is_empty() {
         errln("No batch label specified to GOTO command.");
         sh.errorlevel = 1;
-        if sh.in_batch() {
-            sh.unwind = Some(Unwind::EndBatch);
-        }
+        sh.unwind = Some(Unwind::EndBatch);
         return 1;
-    }
-    if !sh.in_batch() {
-        return 0;
     }
     if sh.ext && label.eq_ignore_ascii_case(":eof") {
         sh.unwind = Some(Unwind::EndBatch);
@@ -732,7 +775,14 @@ fn call(sh: &mut Shell, args: &str) -> i32 {
     } else {
         args
     };
-    let text = sh.percent_expand(src);
+    let text = match sh.expand_line(src) {
+        Ok(text) => text,
+        Err(rest) => {
+            errln(&crate::shell::bad_operator(&rest.replace("^^", "^")));
+            sh.errorlevel = 1;
+            return 1;
+        }
+    };
     let t = text.trim_start_matches(is_delim);
     if t.is_empty() {
         // `(call )`: the idiom for "set ERRORLEVEL to 0"
@@ -834,9 +884,34 @@ fn set_clock(st: &SYSTEMTIME) -> i32 {
     0
 }
 
+/// Day, month and year of a date typed in the order the region uses (0 = month first, 1 = day, 2 = year),
+/// if there is such a day. What follows the year is ignored.
+fn parse_date(text: &str, order: u8) -> Option<(u16, u16, u16)> {
+    let mut nums = text.split(['/', '-', '.']).map(|p| p.trim().parse::<u16>().ok());
+    let (a, b, c) = (nums.next()??, nums.next()??, nums.next()??);
+    let (d, m, y) = match order {
+        0 => (b, a, c),
+        2 => (c, b, a),
+        _ => (a, b, c),
+    };
+    let y = match y {
+        0..=79 => y + 2000,
+        80..=99 => y + 1900,
+        1980.. => y,
+        _ => return None,
+    };
+    let days = match m {
+        2 => 28 + u16::from(y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    (1..=days).contains(&d).then_some((d, m, y))
+}
+
 fn date(sh: &mut Shell, args: &str) -> i32 {
     let t = args.trim();
-    if sh.ext && t.eq_ignore_ascii_case("/t") {
+    if sh.ext && t.split(is_delim).next().is_some_and(|word| word.eq_ignore_ascii_case("/t")) {
         outln(&format!("{} ", date_with_day(&now())));
         return 0;
     }
@@ -854,10 +929,9 @@ fn date(sh: &mut Shell, args: &str) -> i32 {
         }
     }
     // a date that cannot be one is asked for again, until there is one or nothing more to read
-    let nums = loop {
-        let nums: Vec<u16> = input.split(['/', '-', '.']).filter_map(|p| p.trim().parse().ok()).collect();
-        if nums.len() == 3 {
-            break nums;
+    let (d, m, y) = loop {
+        if let Some(date) = parse_date(&input, order) {
+            break date;
         }
         outln("The system cannot accept the date entered.");
         out(&format!("Enter the new date: ({}) ", ["mm-dd-yy", "dd-mm-yy", "yy-mm-dd"][order.min(2) as usize]));
@@ -866,16 +940,6 @@ fn date(sh: &mut Shell, args: &str) -> i32 {
             _ => return 1,
         }
     };
-    let (d, m, mut y) = match order {
-        0 => (nums[1], nums[0], nums[2]),
-        2 => (nums[2], nums[1], nums[0]),
-        _ => (nums[0], nums[1], nums[2]),
-    };
-    if y < 80 {
-        y += 2000;
-    } else if y < 100 {
-        y += 1900;
-    }
     let mut st = now();
     st.wDay = d;
     st.wMonth = m;
@@ -885,7 +949,7 @@ fn date(sh: &mut Shell, args: &str) -> i32 {
 
 fn time(sh: &mut Shell, args: &str) -> i32 {
     let t = args.trim();
-    if sh.ext && t.eq_ignore_ascii_case("/t") {
+    if sh.ext && t.split(is_delim).next().is_some_and(|word| word.eq_ignore_ascii_case("/t")) {
         outln(&time_hm(&now()));
         return 0;
     }
@@ -926,5 +990,22 @@ pub fn split_dir(p: &str) -> (String, String) {
     match p.rfind(['\\', '/', ':']) {
         Some(i) => (p[..=i].to_string(), p[i + 1..].to_string()),
         None => (String::new(), p.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_checked_before_the_clock_is_set() {
+        assert_eq!(parse_date("17/12/2026", 1), Some((17, 12, 2026)));
+        assert_eq!(parse_date("12-17-26", 0), Some((17, 12, 2026)));
+        assert_eq!(parse_date("2026.12.17", 2), Some((17, 12, 2026)));
+        assert_eq!(parse_date("1/1/85", 1), Some((1, 1, 1985)));
+        assert_eq!(parse_date("29/2/2028", 1), Some((29, 2, 2028)));
+        for wrong in ["", "1", "1/2", "99/99/99", "0/1/24", "1/0/24", "31/4/24", "29/2/2027", "29/2/2100", "1/1/1979", "a/b/c"] {
+            assert_eq!(parse_date(wrong, 1), None, "{wrong}");
+        }
     }
 }

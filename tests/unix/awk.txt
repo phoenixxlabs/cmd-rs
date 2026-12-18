@@ -179,3 +179,26 @@ awk -f prog.awk words.txt nums.txt
 [e] awk 'BEGIN { print '
 [e] awk
 [e] awk '{print}' nosuchfile.txt nonl.txt
+# widths and precisions longer than a formatter takes in one piece, and the edges of printf
+awk 'BEGIN { x = sprintf("%.70000f", 1); print length(x), substr(x, 1, 5), substr(x, 69998) }'
+awk 'BEGIN { x = sprintf("%.70000e|%.70000g|%#.70000g", 123.5, 0.5, 0.5); print length(x), substr(x, 1, 8) }'
+awk 'BEGIN { x = sprintf("%70000d|%-70000d|%070000d|%.70000d", 1, 2, 3, 4); print length(x), substr(x, 69998, 8) }'
+awk 'BEGIN { printf "%.100f\n%.60e\n", 0.1, 1/3 }'
+awk 'BEGIN { CONVFMT = "%.70000g"; x = 0.1 ""; print length(x), x }'
+awk 'BEGIN { printf "%.*f|%*.*s|%5%|%.3d|%5.3d|%#.5x|\n", -1, 2.5, 3, -1, "abcdef", 7, 7, 255 }'
+awk 'BEGIN { printf "%d|%5.1f|%X|%+e|%05g|%-6i|%s\n", -log(0), log(0), -log(0), -log(0), -log(0), log(0), -log(0) }'
+# asort and asorti
+awk 'BEGIN { a["x"] = 3; a["y"] = 1; a["z"] = 20; n = asort(a); for (i = 1; i <= n; i++) printf "%s ", a[i]; print n }'
+awk 'BEGIN { a["b"] = "pear"; a["a"] = 10; a["c"] = "Apple"; a["d"] = 9; a["e"] = "10"; n = asort(a, b); for (i = 1; i <= n; i++) printf "[%s]", b[i]; print n, a["b"], length(a) }'
+awk 'BEGIN { a[10]; a[9]; a[100]; a["x"]; n = asorti(a, b); for (i = 1; i <= n; i++) printf "[%s]", b[i]; print n, length(a) }'
+awk '{ for (i = 1; i <= NF; i++) seen[$i] = NR } END { n = asorti(seen, names); for (i = 1; i <= n; i++) printf "%s=%s ", names[i], seen[names[i]]; print "" }' words.txt
+awk '{ v[NR] = $1 } END { n = asort(v); for (i = 1; i <= n; i++) printf "[%s]", v[i]; print "" }' data.csv
+awk 'function sorted(arr, out) { return asorti(arr, out) } BEGIN { q["k2"]; q["k1"]; print sorted(q, r), r[1], r[2] }'
+# an option awk does not have is refused, as gawk refuses one
+[e] awk -Z '{print}' words.txt
+[e] awk --bogus '{print}' words.txt
+[e] awk -v bad '{print}' words.txt
+awk --field-separator=, --assign=x=7 '{print $2, x}' data.csv
+awk --file=prog.awk words.txt
+# a backspace between brackets
+awk 'BEGIN { print match("a" sprintf("%c", 8) "b", /[\b]b/), match("a b", /\<b/), match("a b", /a\y/) }'

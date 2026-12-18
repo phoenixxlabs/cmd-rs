@@ -8,7 +8,18 @@ use crate::builtin;
 use crate::io;
 use crate::shell::{Shell, CTRL_C};
 use crate::win::*;
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+
+/// The next Tab depends on how a unique match was found, not on whether
+/// its spelling happens to name something in the working directory.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Next {
+    #[default]
+    Cycle,
+    Folder,
+    Value,
+}
 
 #[derive(Default)]
 pub struct Completer {
@@ -18,6 +29,8 @@ pub struct Completer {
     start: usize,
     matches: Vec<String>,
     index: usize,
+    force_dirs: bool,
+    next: Next,
 }
 
 pub enum Input {
@@ -51,6 +64,7 @@ fn path_programs(prefix: &str, out: &mut Vec<String>) {
     let exts = Shell::pathext();
     let path = get_env("PATH").unwrap_or_default();
     let first = out.len();
+    let mut seen: HashSet<_> = out.iter().map(|s| s.to_ascii_lowercase()).collect();
     for dir in path.split(';') {
         let dir = dir.trim_matches('"').trim_end_matches('\\');
         if dir.is_empty() {
@@ -67,17 +81,142 @@ fn path_programs(prefix: &str, out: &mut Vec<String>) {
             }
             let stem = &e.name[..dot];
             // a short-name match can slip through the wildcard
-            if !starts_with_ci(stem, prefix) || out.iter().any(|o| o.eq_ignore_ascii_case(stem)) {
+            if stem.is_empty() || !starts_with_ci(stem, prefix) || !seen.insert(stem.to_ascii_lowercase()) {
                 continue;
             }
-            out.push(stem.to_string());
+            out.push(quote(stem.to_string(), false, false));
         }
     }
     out[first..].sort_by_key(|a| a.to_lowercase());
 }
 
-/// What could complete the word at the end of `line`: (where that word starts, the replacements).
-fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) {
+/// Read the synopsis only. Keep single-dash and double-dash options in
+/// separate cycles, and never insert a placeholder like "when" or "glob".
+fn options(command: &str, prefix: &str) -> Option<Vec<String>> {
+    let command = match command {
+        "la" | "ll" => "ls",
+        "egrep" | "fgrep" => "grep",
+        name => name,
+    };
+    let cmd = crate::unix::lookup(command)?;
+    let mut completing_value = false;
+    let mut found = Vec::new();
+    let mut add = |flag: &str| {
+        if flag.starts_with(prefix) && flag.starts_with("--") == prefix.starts_with("--") && !found.iter().any(|s| s == flag) {
+            found.push(flag.to_owned());
+        }
+    };
+    for flag in cmd.usage.lines().next().unwrap_or("").split([' ', '[', ']', '|']) {
+        if !flag.starts_with('-') || flag == "-signal" || (flag == "--yes" && !prefix.starts_with("--y")) {
+            continue;
+        }
+        if command == "grep" && flag.starts_with("-E") && flag.len() > 2 {
+            for c in flag[1..].chars() {
+                add(&format!("-{c}"));
+            }
+        } else if let Some((name, value)) = flag.split_once('=') {
+            if value == "when" && prefix.strip_prefix(name).is_some_and(|s| s.starts_with('=')) {
+                completing_value = true;
+                for when in ["auto", "always", "never"] {
+                    add(&format!("{name}={when}"));
+                }
+            } else {
+                add(&format!("{name}="));
+            }
+        } else {
+            add(flag);
+        }
+    }
+    if command == "ls" {
+        for flag in [
+            "-g",
+            "-o",
+            "-n",
+            "-U",
+            "-f",
+            "-C",
+            "-G",
+            "-w",
+            "--all",
+            "--almost-all",
+            "--human-readable",
+            "--reverse",
+            "--recursive",
+            "--directory",
+            "--classify",
+            "--group-directories-first",
+            "--no-group",
+            "--width=",
+        ] {
+            add(flag);
+        }
+    }
+    add("--help");
+    (completing_value || !found.is_empty()).then_some(found)
+}
+
+/// Common verbs are local data. Never run a program just to complete its name.
+fn subcommands(command: &str) -> &'static str {
+    match command {
+        "session" => "list save restore undo delete off",
+        "update" => "all windows apps store games self",
+        "apt" => "install remove search show list update upgrade",
+        "apt-get" => "install remove update upgrade",
+        "git" => {
+            "status add branch checkout clone commit diff fetch init log merge pull push rebase remote reset restore \
+                  revert show stash switch tag worktree bisect blame cherry-pick clean config describe grep help mv reflog rm submodule"
+        }
+        "cargo" => {
+            "build check test run add bench clean clippy doc fetch fix fmt help init install metadata new publish remove \
+                    search tree uninstall update version"
+        }
+        "npm" | "pnpm" => "install run test start add config exec init list outdated pack publish remove uninstall update",
+        _ => "",
+    }
+}
+
+/// Whether another command begins after `before`, the command typed so far: after the DO of a FOR, or an ELSE.
+fn leads_on(before: &str) -> bool {
+    let before = before.trim_end();
+    ["do", "else"].iter().any(|w| {
+        let cut = before.len().saturating_sub(w.len());
+        before.get(cut..).is_some_and(|end| end.eq_ignore_ascii_case(w)) && before[..cut].trim_end().ends_with(')')
+    })
+}
+
+/// Whether a bracket after `before` holds commands. The one of FOR ... IN holds names, and among the
+/// arguments of a command it is a character like any other.
+fn opens_block(before: &str) -> bool {
+    let mut words = before.trim_start_matches([' ', '\t', '@']).split_ascii_whitespace();
+    match words.next() {
+        None => true,
+        Some(w) => leads_on(before) || (w.eq_ignore_ascii_case("if") && words.next().is_some()),
+    }
+}
+
+/// Whether a quote after `before` begins the command that FOR /F is to run: for /f %i in ('git status') ...
+fn runs_for(before: &str) -> bool {
+    let mut words = before.trim_start_matches([' ', '\t', '@']).split_ascii_whitespace();
+    before.trim_end().ends_with('(')
+        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("for"))
+        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("/f"))
+}
+
+/// A command with the alias it begins with replaced by what that stands for. An alias of several commands
+/// is left alone: which of them the arguments go to is for the shell to say.
+fn unalias(sh: &Shell, text: &str) -> String {
+    let (name, rest) = text.split_once([' ', '\t']).unwrap_or((text, ""));
+    let found = crate::unix::alias_list(sh)
+        .into_iter()
+        .find_map(|e| e.split_once('=').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, t)| t.trim_end_matches("$*").to_string()));
+    match found {
+        Some(target) if !target.contains(['$', '|', '&', '<', '>']) => format!("{} {rest}", target.trim()),
+        _ => text.to_string(),
+    }
+}
+
+/// What could complete the word at the end of the line, and where it starts.
+fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>, Next) {
     // Where the word to complete starts. cmd breaks at the characters that make it quote a name (so not
     // at < > |). With the bridge on, redirections and pipes start a word too, and ~ and % stay in it
     // (~/src, %PATH%).
@@ -87,11 +226,12 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
             // a slash starts a word as well: to cmd it begins a switch, it is not part of a path
             c == '\t' || c == '/' || QUOTE_CHARS.contains(c)
         } else {
-            c == '\t' || matches!(c, '<' | '>' | '|') || (QUOTE_CHARS.contains(c) && c != '~' && c != '%')
+            matches!(c, ' ' | '\t' | '<' | '>' | '|' | '&' | '(' | ')' | '=')
         }
     };
     let mut start = 0;
     let mut cmd_start = 0;
+    let mut token_start = 0;
     let mut inq = false;
     let mut opened = 0;
     for (i, c) in line.char_indices() {
@@ -103,9 +243,20 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
         } else if !inq {
             if breaks(c) {
                 start = i + 1;
+                if c != '=' {
+                    token_start = start;
+                }
             }
-            if matches!(c, '|' | '&' | '(') {
+            let before = &line[cmd_start..i];
+            if matches!(c, '|' | '&')
+                || (c == '(' && (strict || opens_block(before)))
+                || (!strict && matches!(c, ' ' | '\t') && leads_on(before))
+            {
                 cmd_start = i + 1;
+            } else if !strict && matches!(c, '\'' | '`') && runs_for(before) {
+                cmd_start = i + 1;
+                start = cmd_start;
+                token_start = start;
             }
         }
     }
@@ -120,12 +271,33 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
     let word = line[start..].replace('"', "");
     let before = line[cmd_start..start].trim_start_matches([' ', '\t', '@']);
     let first_word = before.trim().is_empty();
+    let aliased = |text: &str| if sh.fancy && cmd_start == 0 && !first_word { unalias(sh, text) } else { text.to_string() };
+    let before = aliased(before);
     let command = before.split([' ', '\t', '/', '.', '\\']).next().unwrap_or("").to_ascii_lowercase();
-    let dirs_only = force_dirs || matches!(command.as_str(), "cd" | "chdir" | "md" | "mkdir" | "rd" | "rmdir" | "pushd");
     let bridge = sh.bridge_mode >= 1;
+    let redirect = bridge && line[..token_start].trim_end().ends_with(['<', '>']);
+    let dirs_only = force_dirs || (!redirect && matches!(command.as_str(), "cd" | "chdir" | "md" | "mkdir" | "rd" | "rmdir" | "pushd"));
     let mut out: Vec<String> = Vec::new();
 
     if bridge {
+        // '=' begins a path value, but a known enum completes the whole option.
+        let token = &line[token_start..];
+        let context = line[cmd_start..token_start].trim_start_matches([' ', '\t', '@']);
+        let args = crate::unix::split(&aliased(context));
+        if !force_dirs && !redirect && !quoted && !args.is_empty() && !args.iter().any(|a| !a.quoted && a.text == "--") {
+            if token.starts_with('-') {
+                if let Some(flags) = options(&command, token) {
+                    let next = if flags.len() == 1 && flags[0] == "--color=" { Next::Value } else { Next::Cycle };
+                    return (token_start, flags, next);
+                }
+            } else if args.len() == 1 && !token.contains('=') {
+                let verbs = subcommands(&command);
+                if !verbs.is_empty() {
+                    let found = verbs.split_ascii_whitespace().filter(|v| v.starts_with(token)).map(str::to_owned).collect();
+                    return (start, found, Next::Cycle);
+                }
+            }
+        }
         // %PA<Tab> -> %PATH%
         if word.matches('%').count() % 2 == 1 {
             let p = word.rfind('%').unwrap_or(0);
@@ -136,21 +308,25 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
                 .filter(|k| !k.starts_with('=') && starts_with_ci(k, prefix))
                 .collect();
             names.sort_by_key(|a| a.to_lowercase());
-            if !names.is_empty() {
-                return (start, names.into_iter().map(|n| format!("{}%{n}%", &word[..p])).collect());
-            }
+            let q = if quoted { "\"" } else { "" };
+            return (start, names.into_iter().map(|n| format!("{q}{}%{n}%{q}", &word[..p])).collect(), Next::Cycle);
         }
         if word == "~" {
-            return (start, vec!["~/".to_string()]);
+            return (start, vec!["~/".to_string()], Next::Folder);
         }
     }
 
     let cut = word.rfind(['\\', '/', ':']).map_or(0, |i| i + 1);
     let (typed_dir, partial) = word.split_at(cut);
     let slash_style = bridge && !word.contains('\\') && (typed_dir.contains('/') || typed_dir.starts_with('~'));
-    let look = if bridge { bridge::to_windows(typed_dir) } else { typed_dir.to_string() };
-    let render =
-        |name: &str, is_dir: bool| quote(format!("{typed_dir}{name}{}", if slash_style && is_dir { "/" } else { "" }), slash_style, quoted);
+    let look = if bridge { bridge::to_windows(&sh.percent_expand(typed_dir)) } else { typed_dir.to_string() };
+    let render = |name: &str, is_dir: bool| {
+        let mut path = format!("{typed_dir}{name}");
+        if is_dir && slash_style {
+            path.push('/');
+        }
+        quote(path, slash_style, quoted)
+    };
 
     let mut entries: Vec<(String, bool)> = Vec::new();
     if let Ok(it) = Find::new(&format!("{look}{partial}*")) {
@@ -163,8 +339,9 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
         }
     }
 
-    if bridge && first_word && cut == 0 && !partial.is_empty() && !dirs_only {
-        // the command word: programs here, built-ins, programs on PATH, then everything else here
+    let command_arg = ["man", "help", "which", "sudo"].iter().any(|c| before.trim_end().eq_ignore_ascii_case(c));
+    if bridge && (first_word || command_arg) && cut == 0 && !dirs_only && !quoted {
+        // Bare command names only. A path prefix such as ./ opts into files.
         let exts = Shell::pathext();
         let runnable = |name: &str| name.rfind('.').is_some_and(|dot| exts.iter().any(|x| x.eq_ignore_ascii_case(&name[dot..])));
         for (name, d) in &entries {
@@ -172,23 +349,26 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
                 out.push(render(name, false));
             }
         }
-        for c in builtin::TABLE {
-            if c.name.starts_with(&partial.to_ascii_lowercase()) {
-                out.push(c.name.to_string());
+        if first_word && sh.fancy && cmd_start == 0 {
+            for entry in crate::unix::alias_list(sh) {
+                if let Some((name, _)) = entry.split_once('=') {
+                    if starts_with_ci(name, partial) {
+                        out.push(name.to_owned());
+                    }
+                }
             }
         }
-        for name in crate::unix::names() {
-            if name.starts_with(&partial.to_ascii_lowercase()) {
+        for name in builtin::TABLE.iter().map(|c| c.name).chain(crate::unix::names()) {
+            if starts_with_ci(name, partial) && !out.iter().any(|s| s.eq_ignore_ascii_case(name)) {
                 out.push(name.to_string());
             }
         }
         path_programs(partial, &mut out);
-        for (name, d) in &entries {
-            if *d || !runnable(name) {
-                out.push(render(name, *d));
-            }
+        // nothing of that name runs, but typing the name of a document opens it
+        if out.is_empty() && first_word {
+            out.extend(entries.iter().filter(|(_, d)| !d).map(|(name, _)| render(name, false)));
         }
-        return (start, out);
+        return (start, out, Next::Cycle);
     }
 
     for (name, d) in &entries {
@@ -214,23 +394,77 @@ fn candidates(sh: &Shell, line: &str, force_dirs: bool) -> (usize, Vec<String>) 
             }
         }
     }
-    (start, out)
+    // A slash can name a drive or start a cmd switch. Keep paths first,
+    // especially for /c and /mnt, and never mix switches into folder keys.
+    if bridge && !force_dirs && !redirect && !quoted && typed_dir == "/" && !before.split_whitespace().any(|s| s == "--") {
+        if let Some(cmd) = builtin::TABLE.iter().find(|c| c.name == command) {
+            let synopsis = cmd.help.lines().take_while(|s| !s.is_empty());
+            for flag in synopsis.flat_map(|line| line.split([' ', '[', ']', '|'])) {
+                if flag.starts_with('/') && flag != "/n" && starts_with_ci(flag, &word) && !out.iter().any(|s| s.eq_ignore_ascii_case(flag))
+                {
+                    out.push(flag.to_owned());
+                }
+            }
+        }
+    }
+    let next =
+        if out.len() == 1 && (entries.first().is_some_and(|(_, dir)| *dir) || out[0].ends_with('/')) { Next::Folder } else { Next::Cycle };
+    (start, out, next)
 }
 
 impl Completer {
+    pub fn reset(&mut self) {
+        self.matches.clear();
+        self.last.clear();
+    }
+
+    /// A second Tab on a unique folder can descend instead of repeating
+    /// the same name. Keep a multiple-match cycle at its original level.
+    pub fn at_cursor(&mut self, sh: &Shell, line: &mut Vec<char>, at: &mut usize, backwards: bool) {
+        let mut head: String = line[..*at].iter().collect();
+        if sh.bridge_mode >= 1 && !backwards && head == self.last && self.matches.len() == 1 {
+            match self.next {
+                Next::Cycle => {}
+                Next::Value => self.reset(),
+                Next::Folder => {
+                    if !self.matches[0].trim_matches('"').ends_with(['/', '\\']) {
+                        head.push('\\');
+                    }
+                    self.reset();
+                }
+            }
+        }
+        if let Some(new) = self.complete(sh, &head, backwards, false) {
+            // A closing quote or a suffix already to the right of the
+            // cursor belongs to this completion. Leave later words alone.
+            let mut end = *at;
+            while end < line.len() && !matches!(line[end], ' ' | '\t' | '|' | '&' | '<' | '>' | '/' | '\\') {
+                end += 1;
+            }
+            let suffix: String = line[*at..end].iter().collect();
+            if new.len() < head.len() + suffix.len() || !new.ends_with(&suffix) {
+                end = *at;
+            }
+            line.splice(..end, new.chars());
+            *at = new.chars().count();
+        }
+    }
+
     /// The line with its last word completed, or `None` when nothing matches.
     pub fn complete(&mut self, sh: &Shell, typed: &str, backwards: bool, force_dirs: bool) -> Option<String> {
-        if !self.matches.is_empty() && typed == self.last {
+        if !self.matches.is_empty() && typed == self.last && self.force_dirs == force_dirs {
             let n = self.matches.len();
             self.index = if backwards { (self.index + n - 1) % n } else { (self.index + 1) % n };
         } else {
-            let (start, found) = candidates(sh, typed, force_dirs);
+            let (start, found, next) = candidates(sh, typed, force_dirs);
+            self.next = next;
             if found.is_empty() {
                 self.matches.clear();
                 return None;
             }
             self.index = if backwards { found.len() - 1 } else { 0 };
             self.start = start;
+            self.force_dirs = force_dirs;
             self.matches = found;
             self.last = typed.to_string();
         }
@@ -242,23 +476,12 @@ impl Completer {
     }
 }
 
-/// Screen cells a string takes: two for East Asian wide characters and emoji.
-pub fn cells(s: &str) -> usize {
-    s.chars()
-        .map(|c| match c as u32 {
-            0x1100..=0x115F
-            | 0x2E80..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F300..=0x1FAFF
-            | 0x20000..=0x3FFFD => 2,
-            0x300..=0x36F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
-            _ => 1,
-        })
-        .sum()
+/// The cells text takes on this console. Only text with something other than plain letters takes a try to tell.
+fn cells(text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
+    crate::terminal::extent(text.chars(), 0, usize::MAX, crate::terminal::joins())
 }
 
 /// Replace the text on the input line: `typed` ends at the cursor, `old_cells` is all that is shown.
@@ -283,6 +506,7 @@ fn redraw(typed: &str, old_cells: usize, new: &str) {
 /// Read one command line. `keys` are the control characters that complete file names and folder names
 /// (both Tab unless the registry says otherwise; 0 turns one off).
 pub fn read_command(sh: &Shell, comp: &mut Completer, keys: (u16, u16)) -> Input {
+    comp.reset();
     let hin = io::stdin();
     if !io::is_console(hin) {
         return match io::read_line_full() {
@@ -352,6 +576,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn command_slots_stay_commands() {
+        let sh = Shell::new();
+        for (prefix, expected) in
+            [("git sta", "status"), ("echo ok && git sta", "status"), ("cargo bu", "build"), ("npm ins", "install"), ("man gre", "grep")]
+        {
+            let (_, matches, next) = candidates(&sh, prefix, false);
+            assert!(next == Next::Cycle);
+            assert_eq!(matches[0], expected);
+        }
+        assert!(candidates(&sh, "git nosuchverb", false).1.is_empty());
+        assert!(candidates(&sh, "git add src", false).1.contains(&"src".to_string()));
+    }
+
+    #[test]
+    fn brackets_hold_names_or_commands() {
+        // (the tests run in the folder of the project)
+        let sh = Shell::new();
+        let first = |line: &str| candidates(&sh, line, false).1.first().cloned().unwrap_or_default();
+        for line in
+            ["for %i in (COMMERC", "for /r . %i in (a COMMERC", "FOR /f %i in (COMMERC", "echo (COMMERC", "copy (COMMERC", "type COMMERC"]
+        {
+            assert_eq!(first(line), "COMMERCIAL-LICENSE.md", "{line}");
+        }
+        for line in [
+            "(git sta",
+            "if 1==1 (git sta",
+            "if exist x (echo a) else (git sta",
+            "if exist x (echo a) else git sta",
+            "for %i in (a b) do git sta",
+            "for %i in (a b) do (git sta",
+            "for %i in (a b) do @git sta",
+            "for /f %i in ('git sta",
+            "for /f \"usebackq\" %i in (`git sta",
+        ] {
+            assert_eq!(first(line), "status", "{line}");
+        }
+        for line in ["if 1==1 (gre", "for %i in (a) do gre", "(gre"] {
+            assert_eq!(first(line), "grep", "{line}");
+        }
+        // a first word is something to run, else a document, and never a folder without ./
+        assert_eq!(first("COMMERC"), "COMMERCIAL-LICENSE.md");
+        assert_eq!(first("if 1==1 (COMMERC"), "COMMERCIAL-LICENSE.md");
+        assert_eq!(first("man COMMERC"), "");
+        assert_eq!(first("instal"), "install.cmd");
+        // (a file of one's own, ignored by git, may still begin so: only the folder is ruled out)
+        assert!(!candidates(&sh, "installe", false).1.iter().any(|c| c.trim_end_matches(['/', '\\']).eq_ignore_ascii_case("installer")));
+        assert_eq!(first("./installe"), "./installer/");
+    }
+
+    #[test]
+    fn command_arguments() {
+        let mut sh = Shell::new();
+        let mut c = Completer::default();
+        assert_eq!(c.complete(&sh, "ls -", false, false).unwrap(), "ls -l");
+        assert_eq!(c.complete(&sh, "ls -l", false, false).unwrap(), "ls -a");
+        assert_eq!(c.complete(&sh, "ls -a", true, false).unwrap(), "ls -l");
+        c.reset();
+        assert_eq!(c.complete(&sh, "ls -l", false, false).unwrap(), "ls -l");
+        assert_eq!(c.complete(&sh, "ls --co", false, false).unwrap(), "ls --color=");
+        assert_eq!(c.complete(&sh, "ls --color=al", false, false).unwrap(), "ls --color=always");
+        assert_eq!(c.complete(&sh, "ls --color=z", false, false), None);
+        assert_eq!(c.complete(&sh, "echo x|GREP --incl", false, false).unwrap(), "echo x|GREP --include=");
+        assert_eq!(c.complete(&sh, "cd . && session res", false, false).unwrap(), "cd . && session restore");
+        assert_eq!(c.complete(&sh, "mkdir -", false, false).unwrap(), "mkdir -p");
+        assert!(candidates(&sh, "dir /b", false).1.contains(&"/B".to_string()));
+        assert!(candidates(&sh, "grep -", false).1.contains(&"-i".to_string()));
+        assert!(candidates(&sh, "ls -", false).1.iter().all(|s| !s.starts_with("--")));
+        assert!(candidates(&sh, "ls --", false).1.iter().all(|s| s.starts_with("--")));
+        for input in ["ls -- --col", "ls > --col", "ls \"--col", "other --col"] {
+            assert!(!candidates(&sh, input, false).1.contains(&"--color=".to_string()));
+        }
+        sh.bridge_mode = 0;
+        assert!(!candidates(&sh, "ls --col", false).1.contains(&"--color=".to_string()));
+    }
+
+    #[test]
+    fn variable_in_folder() {
+        let sh = Shell::new();
+        let (_, found, _) = candidates(&sh, r"cd %SystemRoot%\System3", false);
+        assert!(found.iter().any(|s| s.eq_ignore_ascii_case(r#""%SystemRoot%\System32""#)), "{found:?}");
+    }
+
+    #[test]
     fn cycling() {
         let sh = Shell::new();
         let mut c = Completer::default();
@@ -367,16 +674,16 @@ mod tests {
     #[test]
     fn slash_paths() {
         let sh = Shell::new();
-        let (start, found) = candidates(&sh, "cd /c/Win", false);
+        let (start, found, _) = candidates(&sh, "cd /c/Win", false);
         assert_eq!(start, 3);
         assert!(found.iter().any(|f| f == "/c/Windows/"), "{found:?}");
-        let (_, found) = candidates(&sh, "cd C:\\Win", false);
+        let (_, found, _) = candidates(&sh, "cd C:\\Win", false);
         assert!(found.iter().any(|f| f == "C:\\Windows"), "{found:?}");
-        let (_, found) = candidates(&sh, "dir /mnt/c/Win", false);
+        let (_, found, _) = candidates(&sh, "dir /mnt/c/Win", false);
         assert!(found.iter().any(|f| f == "/mnt/c/Windows/"), "{found:?}");
-        let (_, found) = candidates(&sh, "echo %SystemR", false);
+        let (_, found, _) = candidates(&sh, "echo %SystemR", false);
         assert!(found.len() == 1 && found[0].eq_ignore_ascii_case("%SystemRoot%"), "{found:?}");
-        let (_, found) = candidates(&sh, "cd ~", false);
+        let (_, found, _) = candidates(&sh, "cd ~", false);
         assert_eq!(found, vec!["~/"]);
     }
 
@@ -384,17 +691,11 @@ mod tests {
     fn names_with_spaces_are_quoted() {
         let sh = Shell::new();
         // as in cmd, a name with a space is completed from an opening quote
-        let (_, found) = candidates(&sh, "cd \"/c/Program F", false);
+        let (_, found, _) = candidates(&sh, "cd \"/c/Program F", false);
         assert!(found.iter().any(|f| f == "\"/c/Program Files/\""), "{found:?}");
         // and the word can carry on after the closing quote
-        let (start, found) = candidates(&sh, "cd \"/c/Program Files/\"Common", false);
+        let (start, found, _) = candidates(&sh, "cd \"/c/Program Files/\"Common", false);
         assert_eq!(start, 3);
         assert!(found.iter().any(|f| f == "\"/c/Program Files/Common Files/\""), "{found:?}");
-    }
-
-    #[test]
-    fn widths() {
-        assert_eq!(cells("abc"), 3);
-        assert_eq!(cells("漢字"), 4);
     }
 }

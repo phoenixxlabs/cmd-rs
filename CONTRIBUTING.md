@@ -25,7 +25,7 @@ and [Windows guide](docs/WINDOWS.md).
 
 ```powershell
 cargo fmt --check
-cargo clippy --locked --all-targets --release
+cargo clippy --locked --all-targets --release -- -D warnings
 cargo test --locked --release --bin cmd-rs --test maintenance
 cargo test --locked --release --test diff -- --nocapture
 cargo build --locked --release --target i686-pc-windows-msvc

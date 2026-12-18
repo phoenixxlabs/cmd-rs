@@ -1,10 +1,10 @@
 //! awk, the language: its words, its grammar and the tree a program becomes. `awkrun.rs` runs the tree.
 //!
 //! This is POSIX awk with the additions everyone uses from gawk: `**`, `nextfile`, `delete array`,
-//! `length(array)`, `gensub`, `systime`, `strftime`, `tolower`/`toupper`, `fflush`, a regular
-//! expression as RS, and `/dev/stdout` and `/dev/stderr`.
+//! `length(array)`, `gensub`, `asort`, `asorti`, `systime`, `strftime`, `tolower`/`toupper`, `fflush`,
+//! a regular expression as RS, and `/dev/stdout` and `/dev/stderr`.
 
-use super::regex::Regex;
+use super::regex::{stack_here, stack_low, Lines, Regex, Syntax};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -27,10 +27,34 @@ const KEYWORDS: [&str; 19] = [
     "BEGIN", "END", "function", "if", "else", "while", "for", "do", "break", "continue", "next", "nextfile", "exit", "return", "delete",
     "in", "getline", "print", "printf",
 ];
-pub const BUILTINS: [&str; 26] = [
+pub const BUILTINS: [&str; 28] = [
     "length", "substr", "index", "split", "sub", "gsub", "match", "sprintf", "tolower", "toupper", "int", "sqrt", "exp", "log", "sin",
-    "cos", "atan2", "rand", "srand", "system", "close", "fflush", "gensub", "systime", "strftime", "mktime",
+    "cos", "atan2", "rand", "srand", "system", "close", "fflush", "gensub", "systime", "strftime", "mktime", "asort", "asorti",
 ];
+
+/// A regular expression as awk writes them.
+pub fn ere(text: &str) -> Result<Regex, String> {
+    Regex::with(text, Syntax::Awk, false, Lines::One).map_err(|e| format!("/{text}/: {e}"))
+}
+
+/// The lowest place the machine's stack may come to while a program is read or run. Brackets within
+/// brackets and calls within calls each take some of it, and when it runs out Windows closes the whole
+/// shell: so the work stops with an error while there is still room to say so.
+pub fn stack_floor() -> usize {
+    // what the deepest step may still need below it: a command run, a line printed
+    (stack_low() + ROOM).min(stack_here())
+}
+
+const ROOM: usize = 192 * 1024;
+
+/// Whether the stack has come down to the floor.
+#[inline]
+pub fn too_deep(floor: usize) -> bool {
+    stack_here() < floor
+}
+
+pub const TOO_DEEP: &str = "the program is nested too deeply";
+
 const PUNCT: [&str; 41] = [
     "**=", "**", "+=", "-=", "*=", "/=", "%=", "^=", "==", "<=", ">=", "!=", "!~", "++", "--", "&&", "||", ">>", "{", "}", "(", ")", "[",
     "]", ";", ",", "+", "-", "*", "/", "%", "^", "!", ">", "<", "|", "?", ":", "~", "$", "=",
@@ -318,6 +342,56 @@ pub enum Expr {
     Group(Box<Expr>),
 }
 
+impl Expr {
+    /// Take out what hangs below this expression, leaving it one that is let go of in a single step.
+    fn strip(&mut self, pile: &mut Vec<Expr>) {
+        let leaf = |e: &Expr| matches!(e, Expr::Num(_) | Expr::Str(_) | Expr::Ere(_) | Expr::Var(_));
+        let mut take = |e: &mut Expr| {
+            if !leaf(e) {
+                pile.push(std::mem::replace(e, Expr::Num(0.0)));
+            }
+        };
+        match self {
+            Expr::Num(_) | Expr::Str(_) | Expr::Ere(_) | Expr::Var(_) => {}
+            Expr::Field(a) | Expr::Not(a) | Expr::Neg(a) | Expr::Plus(a) | Expr::IncDec(a, ..) | Expr::Group(a) => take(a),
+            Expr::Assign(a, _, b) | Expr::And(a, b) | Expr::Or(a, b) | Expr::Bin(_, a, b) | Expr::Cmp(_, a, b) => {
+                take(a);
+                take(b);
+            }
+            Expr::Match(_, a, b) | Expr::Concat(a, b) => {
+                take(a);
+                take(b);
+            }
+            Expr::Cond(a, b, c) => {
+                take(a);
+                take(b);
+                take(c);
+            }
+            Expr::Index(_, list) | Expr::In(list, _) | Expr::Call(_, list) | Expr::User(_, list) => list.iter_mut().for_each(take),
+            Expr::Getline(from, into) => {
+                if let Get::File(a) | Get::Cmd(a) = from {
+                    take(a);
+                }
+                if let Some(a) = into {
+                    take(a);
+                }
+            }
+        }
+    }
+}
+
+/// A sum of a hundred thousand terms is a tree a hundred thousand deep, and letting go of it one call
+/// inside another would run out of stack: it is taken apart from a pile here.
+impl Drop for Expr {
+    fn drop(&mut self) {
+        let mut pile = Vec::new();
+        self.strip(&mut pile);
+        while let Some(mut e) = pile.pop() {
+            e.strip(&mut pile);
+        }
+    }
+}
+
 pub enum Stmt {
     Expr(Expr),
     /// what to print, and where: `>`, `>>` or `|` and the name
@@ -400,6 +474,7 @@ struct Parser {
     handed: Vec<(usize, usize, usize, usize)>,
     /// inside print: `>` sends the output somewhere, it does not compare
     no_gt: bool,
+    floor: usize,
 }
 
 type Res<T> = Result<T, String>;
@@ -495,7 +570,7 @@ impl Parser {
     }
 
     fn ere(text: &str) -> Res<Expr> {
-        Regex::new(text, true, false).map(|r| Expr::Ere(Rc::new(r))).map_err(|e| format!("/{text}/: {e}"))
+        ere(text).map(|r| Expr::Ere(Rc::new(r)))
     }
 
     // ---- expressions, loosest binding first ------------------------------------------------------
@@ -644,6 +719,9 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Res<Expr> {
+        if too_deep(self.floor) {
+            return Err(TOO_DEEP.into());
+        }
         if self.eat("!") {
             return Ok(Expr::Not(Box::new(self.unary()?)));
         }
@@ -707,6 +785,9 @@ impl Parser {
     }
 
     fn primary(&mut self) -> Res<Expr> {
+        if too_deep(self.floor) {
+            return Err(TOO_DEEP.into());
+        }
         match self.next() {
             Tok::Num(n) => Ok(Expr::Num(n)),
             Tok::Str(s) => Ok(Expr::Str(s.into())),
@@ -786,12 +867,15 @@ impl Parser {
                 } else {
                     return Err(format!("{name} wants its arguments in brackets"));
                 };
-                // split(s, a): the second is an array
-                if name == "split" {
-                    if let Some(Expr::Var(Var::Local(k))) = args.get(1) {
-                        if let Some((f, _)) = &self.scope {
-                            self.functions[*f].arrays[*k] = true;
-                        }
+                // split(s, a): the second is an array, and so are both of asort(a, b)
+                let arrays: &[usize] = match name {
+                    "split" => &[1],
+                    "asort" | "asorti" => &[0, 1],
+                    _ => &[],
+                };
+                for at in arrays {
+                    if let (Some(Expr::Var(Var::Local(k))), Some((f, _))) = (args.get(*at), &self.scope) {
+                        self.functions[*f].arrays[*k] = true;
                     }
                 }
                 Ok(Expr::Call(name, args))
@@ -931,6 +1015,9 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> Res<Stmt> {
+        if too_deep(self.floor) {
+            return Err(TOO_DEEP.into());
+        }
         match self.peek().clone() {
             Tok::P("{") => Ok(Stmt::Block(self.block()?)),
             Tok::P("if") => {
@@ -1092,6 +1179,7 @@ pub fn parse(src: &str) -> Result<Program, String> {
         scope: None,
         handed: Vec::new(),
         no_gt: false,
+        floor: stack_floor(),
     };
     for name in SPECIAL {
         p.global(name);
@@ -1159,5 +1247,46 @@ mod tests {
         for bad in ["{ print ", "{ x = }", "BEGIN", "{ f(1) }", "function f(a) { return } function f(b) { }", "{ 1 = 2 }", "{ a[] }"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A hundred thousand brackets, signs or blocks inside one another are refused: each used to take a
+    /// piece of the stack until none was left, which closed the shell. A sum of as many terms is not deep to
+    /// read, but it is a tree that deep, and letting go of it must not run out of stack either.
+    #[test]
+    fn nesting() {
+        let many = 100_000;
+        for (open, close) in [
+            ("(", ")"),
+            ("-", ""),
+            ("!", ""),
+            ("$", ""),
+            ("+", ""),
+            ("a[", "]"),
+            ("length(", ")"),
+            ("1 ? ", " : 0"),
+            ("x = ", ""),
+            ("2 ^ ", ""),
+            ("f(", ")"),
+        ] {
+            let source = format!("function f(a) {{ return a }}\nBEGIN {{ x = {}1{} }}", open.repeat(many), close.repeat(many));
+            assert_eq!(parse(&source).err().as_deref(), Some(TOO_DEEP), "{open}");
+        }
+        for (open, close) in
+            [("{", "}"), ("if (1) ", ""), ("if (0) x = 2; else ", ""), ("while (0) ", ""), ("do ", " while (0)"), ("for (;;) ", "")]
+        {
+            let source = format!("BEGIN {{ {}x = 1{} }}", open.repeat(many), close.repeat(many));
+            assert_eq!(parse(&source).err().as_deref(), Some(TOO_DEEP), "{open}");
+        }
+        for chain in ["1 + ", "1 * ", "1 \"a\" ", "1 || ", "1 && ", "1 ~ ", "1 in a in ", "1 < ", "1, "] {
+            let source = format!("BEGIN {{ x = f({}1) }}\nfunction f(a) {{ return a }}", chain.repeat(many));
+            match parse(&source) {
+                Ok(program) => drop(program),
+                Err(e) => assert!(e != TOO_DEEP || chain == "1 < ", "{chain}: {e}"),
+            }
+            assert!(parse(&format!("BEGIN {{ x = {}1 ) }}", chain.repeat(many))).is_err(), "{chain}");
+        }
+        // what is merely long is taken
+        assert!(parse(&format!("BEGIN {{ x = {}1{} }}", "(".repeat(40), ")".repeat(40))).is_ok());
+        assert!(parse(&format!("BEGIN {{ {}x = 1 }}", "if (y) x = 2; else ".repeat(40))).is_ok());
     }
 }

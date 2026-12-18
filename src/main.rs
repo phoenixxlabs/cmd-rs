@@ -5,6 +5,7 @@ mod builtin;
 mod complete;
 mod dress;
 mod edit;
+mod ember;
 mod expand;
 mod io;
 mod parse;
@@ -202,6 +203,11 @@ fn parse_switches(sh: &mut Shell, mut rest: &str) -> Start {
         let switch = &body[..end];
         // Internal pipeline context. An ordinary reader that exits early
         // must not make ECHO diagnostics depend on scheduling.
+        if switch == "SCRIPT" {
+            sh.scripted = true;
+            rest = &body[end..];
+            continue;
+        }
         if switch == "PIPE:REM" {
             sh.pipe_to_rem = true;
             rest = &body[end..];
@@ -254,6 +260,11 @@ fn parse_switches(sh: &mut Shell, mut rest: &str) -> Start {
     s
 }
 
+/// What a full-screen program that was killed never took back: the alternate screen, where a terminal turns the
+/// wheel into Up and Down and there is nothing to scroll back to, mouse reports and bracketed paste. The cursor
+/// is saved first (each screen has its own), so that on the main screen nothing moves.
+const LEAVE_FULL_SCREEN: &str = "\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l";
+
 fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool, restore: Option<&str>) -> i32 {
     let (hin, hout) = (io::stdin(), io::stdout());
     let console_in = io::is_console(hin);
@@ -284,6 +295,7 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool, restore: Optio
         }
         sh.errorlevel = recovery::command(sh, "session", &format!("restore {name}"));
     }
+    let mut ran = false;
     loop {
         unsafe {
             if have_in {
@@ -292,6 +304,13 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool, restore: Optio
             if have_out {
                 SetConsoleMode(hout, out_mode);
             }
+        }
+        // (only after a command: a shell opened from a full-screen program leaves that program's screen alone)
+        if own_keys && std::mem::take(&mut ran) {
+            // (a console hands the mouse modes on to its terminal only while its input is in VT mode)
+            unsafe { SetConsoleMode(hin, in_mode | 0x200) };
+            io::out(LEAVE_FULL_SCREEN);
+            unsafe { SetConsoleMode(hin, in_mode) };
         }
         let mut shown = String::new();
         if sh.echo {
@@ -344,10 +363,13 @@ fn interactive(sh: &mut Shell, keys: (u16, u16), mut blank: bool, restore: Optio
         };
         sh.bridge = sh.bridge_mode >= 1;
         sh.no_newline = false;
+        io::use_code_page(shell::console_cp());
         // a Ctrl+C pressed at the prompt was for the prompt, not for this command
         CTRL_C.store(false, Ordering::SeqCst);
+        ran = true;
         sh.run_line(&line, &mut || {
             io::out("More? ");
+            editor.feed();
             match io::read_line_full() {
                 Some((l, true, crlf)) => {
                     if show_lines {
@@ -570,6 +592,8 @@ fn run() -> i32 {
 }
 
 fn main() {
+    mark_stack();
+    io::use_code_page(shell::console_cp());
     let code = run();
     unsafe { ExitProcess(code as u32) }
 }

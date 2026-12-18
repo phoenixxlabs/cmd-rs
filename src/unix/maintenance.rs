@@ -102,11 +102,23 @@ fn check(mut command: Command, seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn powershell(script: &str, timeout: u64) -> Result<(), String> {
+/// Windows PowerShell with the modules it was shipped with. Started from PowerShell 7
+/// it would inherit a module path that puts version 7's copies first, and lose
+/// commands such as Get-FileHash. The other variables choose what it loads too.
+fn windows_powershell() -> Result<Command, String> {
     let root = get_env("SystemRoot").ok_or("Missing SystemRoot")?;
-    let mut cmd = Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    cmd.args(["-NoLogo","-NoProfile","-NonInteractive","-Command"])
-        .arg(format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try {{\n{script}\n}} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"));
+    let home = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0");
+    let mut cmd = Command::new(home.join("powershell.exe"));
+    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]).env("PSModulePath", home.join("Modules"));
+    for name in ["PSModuleAnalysisCachePath", "PSExecutionPolicyPreference", "COMPLUS_Version", "COR_ENABLE_PROFILING"] {
+        cmd.env_remove(name);
+    }
+    Ok(cmd)
+}
+
+fn powershell(script: &str, timeout: u64) -> Result<(), String> {
+    let mut cmd = windows_powershell()?;
+    cmd.arg(format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try {{\n{script}\n}} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"));
     check(cmd, timeout)
 }
 
@@ -229,13 +241,12 @@ pub(crate) fn update_self(check_only: bool) -> i32 {
     let result = (|| -> Result<(), String> {
         let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
         let root = get_env("SystemRoot").ok_or("Missing SystemRoot")?;
-        let mut ps = Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+        let mut ps = windows_powershell()?;
         ps.current_dir(&root)
             .env("CMDRS_UPDATE_PATH", exe)
             .env("CMDRS_UPDATE_VERSION", crate::VERSION)
             .env("CMDRS_UPDATE_ARCH", std::env::consts::ARCH)
             .env("CMDRS_UPDATE_CHECK", if check_only { "1" } else { "0" })
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
             .arg(include_str!("update.ps1"));
         // The updater needs live console input and output for confirmation.
         // Keep the bounded, redirected provider checks separate.

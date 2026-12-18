@@ -1,7 +1,7 @@
 //! Read directory entries in batches. Keep a parent handle while its children
 //! are queued so Windows can resolve one name instead of the whole path.
 use super::{interrupted, Options, Relaxed, State};
-use crate::win::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS};
+use crate::win::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::os::windows::{
@@ -195,7 +195,7 @@ impl Reader {
                 {
                     return None;
                 }
-                if attr & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                if !o.skip(attr) {
                     let directory = attr & FILE_ATTRIBUTE_DIRECTORY != 0;
                     if !directory {
                         count += 1
@@ -208,7 +208,12 @@ impl Reader {
                         let name = unsafe { std::slice::from_raw_parts(self.buffer.as_ptr().add(offset / 8 + 8).cast::<u16>(), bytes / 2) };
 
                         if directory {
-                            if name != [46] && name != [46, 46] {
+                            if name != [46]
+                                && name != [46, 46]
+                                && (o.search_hidden.is_none()
+                                    || name.len() != super::FOLDER_TRASH.len()
+                                    || !o.skip_folder(&OsString::from_wide(name)))
+                            {
                                 // Skip . and ..
                                 let folder =
                                     parent.get_or_insert_with(|| Arc::new(Folder { path: job.path(), handle: dir.take().unwrap() }));

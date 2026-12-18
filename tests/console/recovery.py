@@ -18,7 +18,7 @@ def check(label, condition, screen=''):
 
 
 def shell(*steps, args='', probe=None, crash=False, **options):
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith('CMDRS_') and k.upper() not in ('PROMPT', 'PS1')}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith('CMDRS_') and k.upper() not in ('PROMPT', 'PS1', 'NODEFAULTCURRENTDIRECTORYINEXEPATH')}
     env.update(USERPROFILE=str(root), LOCALAPPDATA=str(root), CMDRS_WELCOME='0', CMDRS_BRIDGE='1', CMDRS_RECOVERY='1',
                CMDRS_HISTFILE=str(root / 'history'), PATH=os.environ['SystemRoot'] + '\\System32')
     env.update(options)

@@ -130,11 +130,18 @@ pub struct Parser<'a> {
     unix: bool,
     /// command extensions: off, IF has only ==, EXIST and ERRORLEVEL, and FOR has no switches
     ext: bool,
+    /// how deep the statement being read is inside others
+    nest: u32,
+    /// The line after a label in a block: `(`, `@` and `:` are no more than the first letter of its name.
+    plain: bool,
 }
+
+/// cmd gives up on brackets, IFs and FORs nested deeper than this.
+const MAX_NEST: u32 = 255;
 
 impl<'a> Parser<'a> {
     pub fn new(first: &str, more: &'a mut dyn FnMut() -> Option<String>) -> Parser<'a> {
-        Parser { s: first.chars().collect(), i: 0, depth: 0, more, call_mode: false, unix: false, ext: true }
+        Parser { s: first.chars().collect(), i: 0, depth: 0, more, call_mode: false, unix: false, ext: true, nest: 0, plain: false }
     }
 
     pub fn unix_quotes(mut self, on: bool) -> Parser<'a> {
@@ -234,6 +241,49 @@ impl<'a> Parser<'a> {
         self.i += 1;
     }
 
+    /// Pass over the rest of a line that is not run: a label, or what follows a stray `)`. It is read like
+    /// any other text all the same, so a `^` at its end takes the next line along (`:: -----^`).
+    fn skip_line(&mut self) {
+        let mut inq = false;
+        while !self.eol() {
+            match self.peek() {
+                '^' if !inq => self.caret(&mut String::new()),
+                c => {
+                    inq ^= c == '"';
+                    self.i += 1;
+                }
+            }
+        }
+    }
+
+    /// In a block a label wants a command on the line after it. That line is read as a bare command: a
+    /// second label there is "run" (which does nothing, or for `::` names a drive that is not there).
+    fn after_label(&mut self) -> Result<(), PErr> {
+        if self.i >= self.s.len() && !self.more_line(true) {
+            return Err(PErr::Eof);
+        }
+        self.i += 1;
+        self.skip_delims();
+        match self.peek() {
+            '\n' => Err(PErr::Syntax),
+            ')' => Err(PErr::Unexpected(")".into())),
+            _ => {
+                self.plain = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// One level further in, unless that is too deep. Every caller gives the level back when it is done;
+    /// after an error nothing more is read.
+    fn deeper(&mut self) -> Result<(), PErr> {
+        if self.nest >= MAX_NEST {
+            return Err(PErr::Unexpected(self.rest_token()));
+        }
+        self.nest += 1;
+        Ok(())
+    }
+
     /// One complete command, or `None` for an empty line or a label.
     pub fn parse(mut self) -> Result<Option<Parsed>, PErr> {
         self.skip_delims();
@@ -243,7 +293,11 @@ impl<'a> Parser<'a> {
             self.i += 1;
             self.skip_delims();
         }
-        if self.eol() || self.peek() == ':' || self.stray_close() {
+        if self.eol() {
+            return Ok(None);
+        }
+        if self.peek() == ':' || self.stray_close() {
+            self.skip_line();
             return Ok(None);
         }
         let node = self.statement0()?;
@@ -277,15 +331,6 @@ impl<'a> Parser<'a> {
         self.depth == 0 && self.at(k) == ')' && matches!(self.at(k + 1), '\n' | ' ' | '\t' | ',' | ';' | '=' | '&' | '|' | '<' | '>' | '(')
     }
 
-    /// After a binary operator the right-hand side may be on the next line.
-    fn continue_after_operator(&mut self) -> Result<(), PErr> {
-        self.skip_delims();
-        if self.i >= self.s.len() && !self.more_line(false) {
-            return Err(PErr::Eof);
-        }
-        Ok(())
-    }
-
     /// A whole statement; a leading `@` silences all of it.
     fn statement(&mut self) -> Result<Node, PErr> {
         self.skip_delims();
@@ -293,6 +338,11 @@ impl<'a> Parser<'a> {
             while self.peek() == '@' {
                 self.i += 1;
                 self.skip_delims();
+            }
+            if self.peek() == ':' {
+                // `if 1==1 @:x`: nothing, where `if 1==1 :x` is an error
+                self.skip_line();
+                return Ok(Node::Quiet(Box::new(Node::Simple(Simple { name: String::new(), tail: String::new(), redirs: Vec::new() }))));
             }
             return Ok(Node::Quiet(Box::new(self.statement0()?)));
         }
@@ -310,10 +360,20 @@ impl<'a> Parser<'a> {
                 return Ok(left); // a trailing & is allowed
             }
             if self.stray_close() {
-                while !self.eol() {
-                    self.i += 1;
-                }
+                self.skip_line();
                 return Ok(left);
+            }
+            let mut k = 0;
+            while self.at(k) == '@' || is_delim(self.at(k)) {
+                k += 1;
+            }
+            if self.at(k) == ':' {
+                // a label after `&` ends the line; in a block the next line is then its command
+                self.skip_line();
+                if self.depth == 0 {
+                    return Ok(left);
+                }
+                self.after_label()?;
             }
             let right = self.statement0()?;
             return Ok(Node::Seq(Box::new(left), Box::new(right)));
@@ -327,7 +387,7 @@ impl<'a> Parser<'a> {
         self.skip_blank();
         if self.peek() == '|' && self.at(1) == '|' {
             self.i += 2;
-            self.continue_after_operator()?;
+            self.skip_delims();
             let right = self.statement1()?;
             return Ok(Node::Or(Box::new(left), Box::new(right)));
         }
@@ -340,7 +400,7 @@ impl<'a> Parser<'a> {
         self.skip_blank();
         if self.peek() == '&' && self.at(1) == '&' {
             self.i += 2;
-            self.continue_after_operator()?;
+            self.skip_delims();
             let right = self.statement2()?;
             return Ok(Node::And(Box::new(left), Box::new(right)));
         }
@@ -353,7 +413,7 @@ impl<'a> Parser<'a> {
         self.skip_blank();
         if self.peek() == '|' && self.at(1) != '|' {
             self.i += 1;
-            self.continue_after_operator()?;
+            self.skip_delims();
             let right = self.statement3()?;
             return Ok(Node::Pipe(Box::new(left), Box::new(right)));
         }
@@ -367,7 +427,8 @@ impl<'a> Parser<'a> {
 
     fn command(&mut self) -> Result<Node, PErr> {
         self.skip_delims();
-        if self.peek() == '@' {
+        let plain = std::mem::take(&mut self.plain);
+        if self.peek() == '@' && !plain {
             while self.peek() == '@' {
                 self.i += 1;
                 self.skip_delims();
@@ -387,7 +448,7 @@ impl<'a> Parser<'a> {
             self.skip_delims();
         }
         match self.peek() {
-            '(' => return self.block(redirs),
+            '(' if !plain => return self.block(redirs),
             ')' if self.depth > 0 => return Err(PErr::Unexpected(")".into())),
             ')' | '^' if self.stray_close() => return Err(PErr::Syntax),
             '&' => return Err(PErr::Unexpected(if self.at(1) == '&' { "&&" } else { "&" }.into())),
@@ -401,21 +462,41 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         if redirs.is_empty() {
-            if !self.call_mode && self.word("if", "/") && !self.help_after(2) {
+            if !self.call_mode && self.word("if", "") && !self.help_after(2) {
                 return self.if_statement();
             }
-            if !self.call_mode && self.word("for", "/") && !self.help_after(3) {
+            if !self.call_mode && self.word("for", "") && !self.help_after(3) {
                 return self.for_statement();
             }
             // inside a block `rem)` is still a remark: it swallows the bracket with the rest of the line
             if self.word("rem", if self.depth > 0 { "&|<>)" } else { "&|<>" }) && !self.help_after(3) {
-                // a remark swallows the rest of its line: no operators, no redirection, no continuation
-                let start = self.i;
+                // A remark swallows the rest of its line: no operators, no redirection, no continuation. Only
+                // its first word is read as words are, so a `^` ending it joins the next line (`rem ^`).
+                let name = self.take(3);
+                let mut start = self.i;
+                self.skip_delims();
+                let mut inq = false;
+                while !self.eol() {
+                    let c = self.peek();
+                    if !inq && (is_delim(c) || matches!(c, '&' | '|' | '<' | '>')) {
+                        break;
+                    }
+                    if c == '^' && !inq {
+                        let end = self.s.len();
+                        self.caret(&mut String::new());
+                        if self.s.len() > end {
+                            // `echo on` then shows the line that was joined
+                            start = end;
+                        }
+                        continue;
+                    }
+                    inq ^= c == '"';
+                    self.i += 1;
+                }
                 while !self.eol() {
                     self.i += 1;
                 }
-                let text: String = self.s[start..self.i].iter().collect();
-                return Ok(Node::Simple(Simple { name: text[..3].to_string(), tail: text[3..].to_string(), redirs }));
+                return Ok(Node::Simple(Simple { name, tail: self.s[start..self.i].iter().collect(), redirs }));
             }
         }
         let name = self.name_token();
@@ -549,6 +630,7 @@ impl<'a> Parser<'a> {
             self.i += 1;
             kind = RKind::Append;
         }
+        let named = fd;
         let fd = fd.unwrap_or(if input { 0 } else { 1 });
         if self.peek() == '&' {
             if self.at(1).is_ascii_digit() {
@@ -556,9 +638,15 @@ impl<'a> Parser<'a> {
                 self.i += 2;
                 return Ok(Redir { fd, kind: RKind::Dup(m), target: String::new() });
             }
-            return Err(PErr::Unexpected("&".into()));
+            let digit = named.map(|d| d.to_string()).unwrap_or_default();
+            let arrow = match kind {
+                RKind::In => "<",
+                RKind::Append => ">>",
+                _ => ">",
+            };
+            return Err(PErr::Unexpected(format!("{digit}{arrow}&")));
         }
-        self.skip_blank();
+        self.skip_delims();
         let mut target = String::new();
         let mut inq = false;
         while !self.eol() {
@@ -586,13 +674,30 @@ impl<'a> Parser<'a> {
             }
         }
         if target.is_empty() {
-            return Err(PErr::Syntax);
+            // a name is missing: what stands in its place is named, whole (`&&`, `>>`, `>&`)
+            let next = self.peek();
+            return Err(match (next, self.at(1)) {
+                ('\n', _) => PErr::Syntax,
+                ('&' | '|' | '>', b) if b == next => PErr::Unexpected(format!("{next}{next}")),
+                ('<' | '>', '&') => PErr::Unexpected(format!("{next}&")),
+                _ => PErr::Unexpected(next.to_string()),
+            });
         }
         Ok(Redir { fd, kind, target })
     }
 
+    /// After a command in a block only the end of its line or of the block can follow.
+    fn end_of_statement(&mut self) -> Result<(), PErr> {
+        self.skip_blank();
+        if !self.eol() && self.peek() != ')' {
+            return Err(PErr::Unexpected(self.rest_token()));
+        }
+        Ok(())
+    }
+
     fn block(&mut self, mut redirs: Vec<Redir>) -> Result<Node, PErr> {
         self.i += 1; // (
+        self.deeper()?;
         self.depth += 1;
         let mut cmds = Vec::new();
         loop {
@@ -609,24 +714,31 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 ')' => {
+                    if cmds.is_empty() {
+                        return Err(PErr::Unexpected(")".into()));
+                    }
                     self.i += 1;
                     break;
                 }
                 ':' => {
-                    // a label inside a block is not a command
-                    while !self.eol() {
+                    // a `^` that ends the label's own word joins nothing, unlike one further on
+                    let mut inq = false;
+                    while !self.eol() && (inq || !is_delim(self.peek())) {
+                        inq ^= self.peek() == '"';
                         self.i += 1;
                     }
+                    self.skip_line();
+                    self.after_label()?;
+                    cmds.push(self.statement0()?);
+                    self.end_of_statement()?;
                     continue;
                 }
                 _ => {}
             }
             cmds.push(self.statement()?);
-            self.skip_blank();
-            if !self.eol() && self.peek() != ')' {
-                return Err(PErr::Unexpected(self.rest_token()));
-            }
+            self.end_of_statement()?;
         }
+        self.nest -= 1;
         self.depth -= 1;
         self.skip_blank();
         while self.redir_ahead() {
@@ -686,7 +798,13 @@ impl<'a> Parser<'a> {
         if self.at_block_end() {
             return Err(PErr::Unexpected(")".into()));
         }
-        self.statement()
+        if self.peek() == ':' {
+            return Err(PErr::Syntax);
+        }
+        self.deeper()?;
+        let body = self.statement();
+        self.nest -= 1;
+        body
     }
 
     fn if_statement(&mut self) -> Result<Node, PErr> {
@@ -703,6 +821,9 @@ impl<'a> Parser<'a> {
             not = true;
             words[1] = self.take(3);
             self.skip_delims();
+            if self.word("not", "") {
+                return Err(PErr::Unexpected(self.take(3)));
+            }
         }
         let cond = if self.word("errorlevel", "") {
             words[2] = self.take(10);
@@ -748,7 +869,7 @@ impl<'a> Parser<'a> {
         let then = self.body()?;
         self.skip_blank();
         let mut els = None;
-        if self.word("else", "(") {
+        if self.word("else", "<>&|") {
             words[3] = self.take(4);
             els = Some(self.body()?);
         }
@@ -763,52 +884,64 @@ impl<'a> Parser<'a> {
             return Err(PErr::Unexpected(self.rest_token()));
         }
         while self.peek() == '/' {
-            let sw = self.at(1).to_ascii_lowercase();
+            let switch: String = self.s[self.i..].iter().take_while(|c| !is_delim(**c) && **c != '\n').collect();
+            if switch.chars().count() != 2 {
+                return Err(PErr::Unexpected(switch));
+            }
+            // only /D and /R go together
+            let next = match (switch.to_ascii_lowercase().as_str(), &kind) {
+                ("/d", ForKind::Files | ForKind::Dirs) => ForKind::Dirs,
+                ("/d", ForKind::Recurse(root, _)) => ForKind::Recurse(root.clone(), true),
+                ("/l", ForKind::Files | ForKind::Range) => ForKind::Range,
+                ("/r", ForKind::Files | ForKind::Recurse(..)) => ForKind::Recurse(None, false),
+                ("/r", ForKind::Dirs) => ForKind::Recurse(None, true),
+                ("/f", ForKind::Files) => ForKind::Lines(String::new()),
+                ("/f", ForKind::Lines(options)) => ForKind::Lines(options.clone()),
+                ("/d" | "/l" | "/r" | "/f", _) => {
+                    self.i += 2;
+                    self.skip_delims();
+                    return Err(PErr::Unexpected(self.rest_token()));
+                }
+                _ => return Err(PErr::Unexpected(switch)),
+            };
+            kind = next;
             self.i += 2;
             self.skip_delims();
-            match sw {
-                'd' => {
-                    kind = match kind {
-                        ForKind::Recurse(root, _) => ForKind::Recurse(root, true),
-                        _ => ForKind::Dirs,
+            if matches!(self.peek(), '%' | '/' | '\n') {
+                continue;
+            }
+            match &mut kind {
+                ForKind::Recurse(root, _) => {
+                    *root = Some(self.plain_token());
+                    self.skip_delims();
+                }
+                ForKind::Lines(options) => {
+                    let mut text = self.plain_token();
+                    // (text stuck to the closing quote is ignored)
+                    if let Some(end) = text.strip_prefix('"').and_then(|o| o.find('"')) {
+                        text = text[1..=end].to_string();
+                    }
+                    *options = text;
+                    self.skip_delims();
+                    if !matches!(self.peek(), '%' | '/' | '\n') {
+                        return Err(PErr::Unexpected(self.plain_token()));
                     }
                 }
-                'l' => kind = ForKind::Range,
-                'r' => {
-                    let dirs = kind == ForKind::Dirs;
-                    let mut root = None;
-                    if self.peek() != '%' && self.peek() != '/' {
-                        root = Some(self.plain_token());
-                        self.skip_delims();
-                    }
-                    kind = ForKind::Recurse(root, dirs);
-                }
-                'f' => {
-                    let mut opts = String::new();
-                    if self.peek() != '%' {
-                        opts = self.plain_token();
-                        if opts.len() >= 2 && opts.starts_with('"') && opts.ends_with('"') {
-                            opts = opts[1..opts.len() - 1].to_string();
-                        }
-                        self.skip_delims();
-                    }
-                    kind = ForKind::Lines(opts);
-                }
-                _ => return Err(PErr::Unexpected(format!("/{}", self.at(0)))),
+                _ => {}
             }
         }
         if self.peek() != '%' || self.at(1) == '\n' {
             let tok = self.rest_token();
             return Err(if tok.is_empty() { PErr::Syntax } else { PErr::Unexpected(tok) });
         }
-        // a second % here means %%i typed at the prompt, where a single % is wanted
-        if self.at(1) == '%' {
+        // the variable is one character (a second % means %%i typed at the prompt, where a single % is wanted)
+        if self.at(1) == '%' || !(is_delim(self.at(2)) || self.at(2) == '\n') {
             return Err(PErr::Unexpected(self.rest_token()));
         }
         let var = self.at(1);
         self.i += 2;
         self.skip_delims();
-        if !self.word("in", "(") {
+        if !self.word("in", "") {
             let tok = self.rest_token();
             return Err(if tok.is_empty() { PErr::Syntax } else { PErr::Unexpected(tok) });
         }
@@ -860,7 +993,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.skip_delims();
-        if !self.word("do", "(") {
+        if !self.word("do", "<>&|") {
             let tok = self.rest_token();
             return Err(if tok.is_empty() { PErr::Syntax } else { PErr::Unexpected(tok) });
         }
@@ -874,7 +1007,17 @@ impl<'a> Parser<'a> {
         if self.eol() || self.at_block_end() {
             return Err(PErr::Syntax);
         }
-        let body = self.statement0()?;
+        if self.peek() == ':' && !quiet {
+            return Err(PErr::Syntax);
+        }
+        self.deeper()?;
+        let body = if self.peek() == ':' {
+            self.skip_line();
+            Node::Simple(Simple { name: String::new(), tail: String::new(), redirs: Vec::new() })
+        } else {
+            self.statement0()?
+        };
+        self.nest -= 1;
         Ok(Node::For(Box::new(ForNode { kind, var, set, body, quiet, words })))
     }
 
@@ -884,7 +1027,7 @@ impl<'a> Parser<'a> {
         let mut inq = false;
         while !self.eol() {
             let c = self.peek();
-            if !inq && matches!(c, ' ' | '\t') {
+            if !inq && is_delim(c) {
                 break;
             }
             if c == '"' {

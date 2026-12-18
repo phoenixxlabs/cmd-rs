@@ -3,10 +3,27 @@
 
 use crate::win::*;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// `/U`: write UTF-16 to pipes and files instead of the console code page.
 pub static UNICODE_OUT: AtomicBool = AtomicBool::new(false);
+
+/// The code page for text written to files and pipes. It is the one the console had when the line being
+/// run was read: `chcp 65001 & echo é` still writes in the old one, the next line in the new.
+static OUT_CP: AtomicU32 = AtomicU32::new(0);
+
+/// A line of commands has been read while the console uses this code page.
+pub fn use_code_page(cp: u32) {
+    OUT_CP.store(cp, Ordering::Relaxed);
+}
+
+/// The code page of the line being run.
+pub fn code_page() -> u32 {
+    match OUT_CP.load(Ordering::Relaxed) {
+        0 => unsafe { GetConsoleOutputCP() },
+        cp => cp,
+    }
+}
 
 pub fn stdin() -> HANDLE {
     unsafe { GetStdHandle(STD_INPUT_HANDLE) }
@@ -66,7 +83,7 @@ pub fn write_bytes(h: HANDLE, mut bytes: &[u8]) -> bool {
     true
 }
 
-/// Write text to a handle: UTF-16 to a console, otherwise converted to the console output code page.
+/// Write text to a handle: UTF-16 to a console, otherwise converted to the code page of the current line.
 pub fn write(h: HANDLE, s: &str) -> bool {
     if s.is_empty() {
         return true;
@@ -88,7 +105,7 @@ pub fn write(h: HANDLE, s: &str) -> bool {
         let bytes: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         return write_bytes(h, &bytes);
     }
-    write_bytes(h, &encode(s, unsafe { GetConsoleOutputCP() }))
+    write_bytes(h, &encode(s, code_page()))
 }
 
 pub fn out(s: &str) {

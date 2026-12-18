@@ -57,6 +57,8 @@ fn fresh(dir: &Path) {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    // what an earlier case left behind would change the result of this one
+    assert!(!dir.exists(), "{} cannot be emptied (is CARGO_TARGET_DIR a Windows path, with backslashes?)", dir.display());
     fs::create_dir_all(dir).unwrap();
 }
 
