@@ -4,6 +4,8 @@ import os
 import sys
 import tempfile
 from conpty import session
+import conpty
+conpty.COLS = 240  # so that no line wraps, however long the names of the user, the machine and the folder are
 
 EXE = Path(sys.argv[1] if len(sys.argv) > 1 else 'target/debug/cmd-rs.exe').resolve(strict=True)
 UP = '\x1b[A'
