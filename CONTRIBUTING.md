@@ -5,14 +5,13 @@ reproducible example with invented filenames and the exit code from each shell.
 
 ## Development setup
 
-Use Windows with the MSVC C++ build tools, Windows SDK and stable Rust.
+Use Windows with the MSVC C++ build tools, Windows SDK and rustup.
+[rust-toolchain.toml](rust-toolchain.toml) pins the Rust version, which Cargo installs on first use.
 Python 3.11 or newer runs the optional comparison suites.
 
 ```powershell
 git clone https://github.com/phoenixxlabs/cmd-rs.git
 cd cmd-rs
-rustup toolchain install stable --component rustfmt,clippy
-rustup target add i686-pc-windows-msvc
 cargo build --locked --release
 .\target\release\cmd-rs.exe /d /c echo ready
 ```
@@ -24,13 +23,14 @@ and [Windows guide](docs/WINDOWS.md).
 ## Before opening a pull request
 
 ```powershell
-cargo fmt --check
-cargo clippy --locked --all-targets --release -- -D warnings
-cargo test --locked --release --bin cmd-rs --test maintenance
-cargo test --locked --release --test diff -- --nocapture
-cargo build --locked --release --target i686-pc-windows-msvc
-.\scripts\update-notices.ps1 -Check
+.\scripts\check.ps1          # everything CI runs, the same way, in about 25 minutes
+.\scripts\check.ps1 code     # formatting, Clippy, Rust tests and notices
 ```
+
+[The script](scripts/check.ps1) is all that CI runs. It sets PATH, the user name and
+other surroundings itself, so a pass here should mean a pass there. Add new test
+suites to it rather than to the workflow.
+
 
 - Add a small regression case for behaviour changes. Preserve intentional line
   endings, spaces and control characters in batch fixtures.

@@ -1,6 +1,6 @@
 # Changes
 
-## 0.2.6 (unreleased)
+## 0.2.6
 
 ### File scans
 
@@ -34,6 +34,7 @@
 - Ask before acting with `cp -i`, `mv -i`, `rm -i` and `-I`, `find -ok`, `xargs -p` and `killall -i`. No answer means no.
 - Rename a busy folder with `mv` instead of copying and deleting it. Never walk into a junction or symbolic link, and never into a reparse point whose kind can't be read.
 - Keep a good archive or an existing file with `zip` and `unzip` unless `-o` or `-n` says otherwise.
+- Leave a file made private with `chmod 600` or `mkdir -m 700` to the account that runs the command, not to whoever `USERNAME` names.
 - Refuse unknown options, and exit with GNU's codes: `env` 125 to 127, `xargs` 123 to 127, `grep`, `diff`, `ls` and `sort` 2.
 - Refuse days that don't exist in `date -d`, `touch -d` and `find -newermt`.
 - Stop a filter whose output is also its input, and report read and write errors.

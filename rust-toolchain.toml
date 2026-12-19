@@ -1,0 +1,6 @@
+# Pinned, so that a new Rust or Clippy cannot fail a commit that has not changed. Raise it in a commit of its own.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc", "i686-pc-windows-msvc"]

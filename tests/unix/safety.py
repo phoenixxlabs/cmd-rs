@@ -454,6 +454,8 @@ check('find d -name "end*" | xargs stat -c %s', ODD, out="4\n2\n")
 check("chmod -R a-w d & echo x>>d\\end", ODD, code=1, err="denied")
 check('find d -name "end." | xargs chmod a-w & find d -name "end*" | xargs stat -c %a', ODD, out="644\n444\n")
 check('find d -name "100*" -exec chmod -v 600 {} ;', ODD, out="mode of 'd\\100% !done!' retained as 0644 (rw-r--r--)\n")
+# the file stays with whoever runs the command, whatever the variables say
+check('set "USERDOMAIN=" & set "USERNAME=Guest" & chmod 600 f & type f', {"f": "mine"}, out="mine")
 check('find d -name "100*" -exec file -b {} ;', ODD, out="ASCII text\n")
 
 # ---- zip and unzip ---------------------------------------------------------------------------------------

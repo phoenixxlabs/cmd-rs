@@ -31,6 +31,7 @@ def shell(*steps, args='', probe=None, crash=False, **options):
 
 
 with tempfile.TemporaryDirectory(prefix='cmdrs resume ') as folder:
+    folder = os.path.realpath(folder)  # TEMP may be in the short form, C:\Users\RUNNER~1, and the shell shows the long one
     root = Path(folder)
     store = root / 'cmd-rs' / 'recovery'
     project = root / 'project one'
@@ -69,6 +70,7 @@ with tempfile.TemporaryDirectory(prefix='cmdrs resume ') as folder:
     check('corrupt point recoverable', '[unavailable]' in t and 'Deleted bad' in t, t)
 
 with tempfile.TemporaryDirectory(prefix='cmdrs crash ') as folder:
+    folder = os.path.realpath(folder)
     root = Path(folder)
     store = root/'cmd-rs'/'recovery'
     (root/'working').mkdir()
@@ -84,6 +86,7 @@ with tempfile.TemporaryDirectory(prefix='cmdrs crash ') as folder:
     check('ownership markers released', not list(store.glob('*.live')))
 
 with tempfile.TemporaryDirectory(prefix='cmdrs retention ') as folder:
+    folder = os.path.realpath(folder)
     root = Path(folder)
     store = root/'cmd-rs'/'recovery'
     shell('session save pinned')
@@ -119,6 +122,7 @@ for name, tail, expected in [
         t = shell(args='--restore')
         check(name+' unrelated directory gets no hint', 'Right to fill' not in t, t)
 with tempfile.TemporaryDirectory(prefix='cmdrs private ') as folder:
+    folder = os.path.realpath(folder)
     root = Path(folder)
     (root/'claude.cmd').write_text('@echo off\n')
     shell(' claude', 'claude --no-session-persistence')

@@ -3244,12 +3244,9 @@ fn set_private(path: &str, private: bool, folder: bool) -> bool {
     let mut icacls = std::process::Command::new(format!("{}\\System32\\icacls.exe", get_env("SystemRoot").unwrap_or_default()));
     icacls.arg(&full);
     if private {
-        let user = match (get_env("USERDOMAIN"), get_env("USERNAME")) {
-            (Some(domain), Some(name)) if !domain.is_empty() => format!("{domain}\\{name}"),
-            (_, Some(name)) => name,
-            _ => return false,
-        };
-        icacls.args(["/inheritance:r", "/grant:r", &format!("{user}:{}", if folder { "(OI)(CI)F" } else { "F" })]);
+        // (not %USERNAME%: anything can set that, and the file would go to somebody else)
+        let Some(user) = sys::own_sid() else { return false };
+        icacls.args(["/inheritance:r", "/grant:r", &format!("*{user}:{}", if folder { "(OI)(CI)F" } else { "F" })]);
     } else if own_access_list(&full) {
         icacls.arg("/reset");
     } else {

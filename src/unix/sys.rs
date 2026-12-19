@@ -187,6 +187,24 @@ impl Tokens {
     }
 }
 
+/// The account this process runs as, written S-1-5-...
+pub(super) fn own_sid() -> Option<String> {
+    // 1: TokenUser, which starts with a pointer to the SID
+    let buf = Tokens::new().info(unsafe { GetCurrentProcess() }, 1)?;
+    let sid = buf.as_ptr() as *const *const u8;
+    unsafe {
+        let sid = *sid;
+        // revision, number of parts, six bytes of authority (big-endian), then the parts
+        let head = std::slice::from_raw_parts(sid, 8);
+        let authority = head[2..].iter().fold(0u64, |n, &b| n << 8 | b as u64);
+        let mut text = format!("S-{}-{authority}", head[0]);
+        for i in 0..head[1] as usize {
+            text.push_str(&format!("-{}", (sid.add(8 + i * 4) as *const u32).read_unaligned()));
+        }
+        Some(text)
+    }
+}
+
 /// The command line a process was started with, where we are allowed to ask.
 fn command_line(pid: u32, scratch: &mut Vec<u64>) -> Option<String> {
     // A command line is at most 32767 characters plus an 8- or 16-byte UNICODE_STRING.
